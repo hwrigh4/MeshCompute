@@ -1,0 +1,108 @@
+name: Linux CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Linux (${{ matrix.engine }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [podman, docker]
+
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: meshcompute
+          POSTGRES_PASSWORD: meshcompute
+          POSTGRES_DB: meshcompute_ci
+        ports:
+          - 127.0.0.1:5432:5432
+        options: >-
+          --health-cmd "pg_isready -U meshcompute -d meshcompute_ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+
+    env:
+      MESHCOMPUTE_DATABASE_URL: postgresql+psycopg://meshcompute:meshcompute@127.0.0.1:5432/meshcompute_ci
+      MESHCOMPUTE_WORKER_CONTAINER_ENGINE: ${{ matrix.engine }}
+
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: '3.14'
+          cache: pip
+          cache-dependency-path: pyproject.toml
+
+      - name: Install MeshCompute
+        run: |
+          python -m venv .venv
+          .venv/bin/python -m pip install -e .
+
+      - name: Worker regressions and example source checks
+        run: make test-continuous-unit examples-check
+
+      - name: Migrate PostgreSQL and check for schema drift
+        run: |
+          make dev-migrate
+          .venv/bin/python -m alembic check
+
+      - name: Start the rootless Podman API
+        if: matrix.engine == 'podman'
+        run: |
+          sudo systemctl start "user@$UID.service"
+          export XDG_RUNTIME_DIR="/run/user/$UID"
+          systemctl --user start podman.socket
+          echo "XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR" >> "$GITHUB_ENV"
+
+      - name: Check the selected engine and build the test images
+        run: |
+          "$MESHCOMPUTE_WORKER_CONTAINER_ENGINE" version
+          .venv/bin/python -m local_test.engines --engine "$MESHCOMPUTE_WORKER_CONTAINER_ENGINE" --require
+          make "examples-build-$MESHCOMPUTE_WORKER_CONTAINER_ENGINE"
+
+      - name: Podman CLI and resource limits
+        if: matrix.engine == 'podman'
+        run: make examples-run-podman check-container-limits
+
+      - name: Scheduler concurrency and one-shot execution
+        env:
+          MESHCOMPUTE_LAB_URL: http://127.0.0.1:8000
+        run: |
+          .venv/bin/python -m uvicorn controller.main:app --host 127.0.0.1 --port 8000 --no-access-log &
+          controller_pid=$!
+          trap 'kill "$controller_pid" 2>/dev/null || true; wait "$controller_pid" || true' EXIT
+          curl --fail --silent --show-error --retry 20 --retry-delay 1 --retry-connrefused --max-time 3 "$MESHCOMPUTE_LAB_URL/health"
+          make test-scheduler YES=1
+          # Scheduler fixtures leave queued jobs and reservations in this disposable database.
+          make dev-reset YES=1
+          make test-execution
+
+      # These suites own their controllers and require an unused loopback port.
+      - name: Continuous workers and failover
+        run: MESHCOMPUTE_LAB_URL=http://127.0.0.1:8001 make test-continuous
+
+      - name: Lease recovery
+        run: MESHCOMPUTE_LAB_URL=http://127.0.0.1:8002 make test-recovery
+
+      - name: Provider controls and offline reclamation
+        run: MESHCOMPUTE_LAB_URL=http://127.0.0.1:8003 make test-provider
+
+      - name: Reconciliation
+        run: MESHCOMPUTE_LAB_URL=http://127.0.0.1:8004 make test-reconciliation
+
+      - name: Metrics and logging
+        run: MESHCOMPUTE_LAB_URL=http://127.0.0.1:8005 make test-observability

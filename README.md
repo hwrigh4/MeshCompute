@@ -9,6 +9,7 @@ is the product and architecture source of truth.
 - [Architecture guide](docs/architecture/architecture.md): components, state, scheduling, execution and recovery.
 - [Operations runbook](docs/architecture/operations.md): setup, commands, troubleshooting and validation.
 - [API reference](docs/api.md): controller endpoints, authentication, schemas, leases, and reconciliation.
+- [Linux CI](docs/development.md#phase-10-linux-ci) runs regression and integration tests on Podman and Docker for every push and pull request.
 - [PDF downloads](docs/architecture/README.md#read-more).
 
 These guides describe implementation baseline `f77645a` and identify differences

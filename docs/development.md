@@ -1142,7 +1142,7 @@ missing-workload API fixtures, real owned orphan cleanup/image pull failure,
 Prometheus parsing, bounded labels, duplicate-result counter stability, logging
 redaction and restart behavior. The normal execution suite retains its full
 failure/security coverage. Use `make dev-state` afterward; restart `make dev-up`
-when finished. Phase 10 formal hardening remains deferred.
+when finished.
 
 ## Continuous worker validation
 
@@ -1191,3 +1191,21 @@ cleans up its own child processes and crash fixture. Inspect `make dev-state`
 after the run. It stores the two test identities in the ignored
 `.meshcompute-lab/continuous-workers.json`, which the explicit lab reset
 clears along with database state.
+
+## Phase 10 Linux CI
+
+The [Linux CI workflow](../.github/workflows/ci.yml) runs on every push and
+pull request. Each engine gets its own Ubuntu 24.04 runner, Python 3.14
+environment and disposable PostgreSQL 17 database. A failure on one engine
+leaves the other job running. Both jobs run the worker regressions, check the
+example sources and migrations, require the selected engine's API and build
+the OCI fixtures. The Podman job also runs the Podman-specific CLI checks.
+
+To reproduce a failure on Linux, set `MESHCOMPUTE_WORKER_CONTAINER_ENGINE` to
+`podman` or `docker`, build the matching images and run the failing Make target
+from the workflow. Use a disposable local lab. The scheduler scenarios reset
+the database and CI resets it again before `make test-execution`. Both use a
+running controller. Stop that controller before running `make test-continuous`,
+`make test-recovery`, `make test-provider`, `make test-reconciliation` or
+`make test-observability`. Each starts its own controller on the loopback port
+specified by `MESHCOMPUTE_LAB_URL`.
