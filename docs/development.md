@@ -1,4 +1,6 @@
-# Local functional lab (Phases 4.5–7)
+# Local functional lab and worker development
+
+For macOS and Windows, start with [Phase 11 worker hosts](#phase-11-worker-hosts).
 
 This Linux development lab uses real APIs, authentication, PostgreSQL transactions,
 and the allocation ledger. Phase 4.5 scheduler fixtures simulate worker hardware;
@@ -1194,7 +1196,7 @@ clears along with database state.
 
 ## Phase 10 Linux CI
 
-The [Linux CI workflow](../.github/workflows/ci.yml) runs on every push and
+The [CI workflow](../.github/workflows/ci.yml) runs on every push and
 pull request. Each engine gets its own Ubuntu 24.04 runner, Python 3.14
 environment and disposable PostgreSQL 17 database. A failure on one engine
 leaves the other job running. Both jobs run the worker regressions, check the
@@ -1209,3 +1211,138 @@ running controller. Stop that controller before running `make test-continuous`,
 `make test-recovery`, `make test-provider`, `make test-reconciliation` or
 `make test-observability`. Each starts its own controller on the loopback port
 specified by `MESHCOMPUTE_LAB_URL`.
+
+## Phase 11 worker hosts
+
+Use a trusted Linux machine, Podman Machine or WSL2 distribution. The Linux
+agent needs Python 3.12+, a working container API, cgroup v2 and the isolation
+features used by the [execution checks](#phase-5-container-execution). The
+host and Linux guest each need their own Python installation. Use a distinct
+worker identity for each guest. The engine, its images, provider settings and
+the metrics endpoint all live in Linux.
+
+On Linux, install the project normally and run `mesh-worker doctor`. Continue
+with [Linux registration](../README.md#register-and-start-a-linux-worker).
+On a desktop, run the following commands from the checkout. An installed
+`mesh-worker` and `python -m worker.main` provide the same CLI. The desktop
+launcher itself uses only the Python standard library.
+
+### macOS with Podman Machine
+
+Choose a running machine from `podman machine list`. Replace the example name
+below with yours. Start it with `podman machine start NAME` if it is stopped.
+Use a machine with Python 3.12+, venv and an active rootless Podman socket.
+
+```bash
+export MESHCOMPUTE_WORKER_PODMAN_MACHINE=podman-machine-default
+podman machine ssh "$MESHCOMPUTE_WORKER_PODMAN_MACHINE" python3 --version
+python3 -m worker.main setup
+python3 -m worker.main doctor
+```
+
+For a controller on this Mac, register against its local address and use
+`host.containers.internal` from the machine. Verify guest connectivity before
+passing a token. For a remote controller, use its trusted HTTPS URL from
+both environments.
+
+```bash
+export MESHCOMPUTE_WORKER_CONTROLLER_URL=http://host.containers.internal:8000
+podman machine ssh "$MESHCOMPUTE_WORKER_PODMAN_MACHINE" curl -fsS http://host.containers.internal:8000/health
+registration=$(curl -fsS http://127.0.0.1:8000/v1/workers/register \
+  -H 'Content-Type: application/json' -d '{"name":"mac-worker","agent_version":"0.1.0"}')
+export MESHCOMPUTE_WORKER_ID=$(printf '%s' "$registration" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')
+export MESHCOMPUTE_WORKER_TOKEN=$(printf '%s' "$registration" | python3 -c 'import json,sys; print(json.load(sys.stdin)["token"])')
+unset registration
+export MESHCOMPUTE_WORKER_CPU_LIMIT=1
+export MESHCOMPUTE_WORKER_MEMORY_LIMIT_MB=512
+python3 -m worker.main run
+```
+
+### Windows with WSL2
+
+Use PowerShell and an existing WSL2 distribution with a regular Linux user.
+Check the VERSION column in `wsl.exe --list --verbose`. The launcher rejects
+WSL1, unknown names and failed version checks before sending settings.
+The commands below assume Ubuntu 24.04 with `python3-venv`, Podman and a
+working user systemd session. You can also select `docker` with an accessible
+Linux Docker Engine socket in the distribution.
+
+```powershell
+wsl.exe --list --verbose
+$env:MESHCOMPUTE_WORKER_WSL_DISTRO = 'Ubuntu-24.04'
+$env:MESHCOMPUTE_WORKER_CONTAINER_ENGINE = 'podman'
+wsl.exe --distribution $env:MESHCOMPUTE_WORKER_WSL_DISTRO --exec python3 --version
+wsl.exe --distribution $env:MESHCOMPUTE_WORKER_WSL_DISTRO --exec systemctl --user start podman.socket
+py -3.14 -m worker.main setup
+py -3.14 -m worker.main doctor
+```
+
+The example assumes the controller is reachable at loopback from both
+Windows and Linux, for example when running the controller in the selected
+distribution with localhost forwarding. Check both addresses first. With
+default WSL networking, guest loopback usually cannot reach a Windows-hosted
+controller. Use a reachable trusted controller address or
+[WSL mirrored networking](https://learn.microsoft.com/en-us/windows/wsl/networking).
+Keep development APIs on a trusted network.
+
+```powershell
+$hostUrl = 'http://127.0.0.1:8000'
+$env:MESHCOMPUTE_WORKER_CONTROLLER_URL = 'http://127.0.0.1:8000'
+Invoke-RestMethod "$hostUrl/health"
+wsl.exe --distribution $env:MESHCOMPUTE_WORKER_WSL_DISTRO --exec curl -fsS "$env:MESHCOMPUTE_WORKER_CONTROLLER_URL/health"
+$worker = Invoke-RestMethod -Method Post -Uri "$hostUrl/v1/workers/register" -ContentType 'application/json' -Body '{"name":"windows-worker","agent_version":"0.1.0"}'
+$env:MESHCOMPUTE_WORKER_ID = $worker.id
+$env:MESHCOMPUTE_WORKER_TOKEN = $worker.token
+Remove-Variable worker
+$env:MESHCOMPUTE_WORKER_CPU_LIMIT = '1'
+$env:MESHCOMPUTE_WORKER_MEMORY_LIMIT_MB = '512'
+py -3.14 -m worker.main run
+```
+
+### Guest setup and lifecycle
+
+- Select the same guest and Linux user each time. Names may contain letters,
+  digits, dots, dashes and underscores and must start with a letter or digit.
+- `setup` copies the checkout's worker and common Python sources and build
+  metadata into a temporary guest archive. It installs them with pip in
+  `~/.local/share/meshcompute/venv`. The guest needs package index access.
+  Stop the agent before repeating setup to deploy changed code. The launcher
+  leaves VM creation, engine installation and service configuration to you.
+- `doctor` needs no identity or controller. It reports Linux architecture,
+  selected engine and API socket. If it fails, check the guest Python version,
+  user and socket. A successful probe only establishes API availability.
+- Set limits before the first command that uses an identity. Later changes
+  use `resources`. Optional state and socket overrides are absolute Linux
+  paths. Keep provider state on the guest filesystem with owner-only permissions.
+- For local controls in another terminal, set the same target, worker ID,
+  engine and path overrides. Leave the token unset. A controller outage
+  does not prevent cleanup, but the guest and its engine must be available.
+  Use `status` to check the current state. If the host transport fails, check
+  the guest directly and confirm cleanup before registering another identity.
+- Ctrl-C requests graceful shutdown. If the launcher disappears, the open
+  guest input pipe closes and the agent requests the same cleanup. After
+  an abrupt VM shutdown, restart the same agent for reconciliation. Clear
+  the host token when finished with `unset MESHCOMPUTE_WORKER_TOKEN` or
+  `Remove-Item Env:MESHCOMPUTE_WORKER_TOKEN` in PowerShell.
+
+### Verify a desktop worker
+
+Run `python -m unittest local_test.test_host` for the launcher regressions.
+CI runs these on macOS, Windows and Linux. The desktop tests simulate the
+guest commands. Use the following smoke check to validate an actual guest.
+
+1. Choose an isolated test controller. Build the success and sleep images
+   in the selected guest's image store using the matching
+   `make examples-build-podman` or `make examples-build-docker` target from a
+   Linux checkout, or build those Containerfiles directly with the same
+   `localhost/meshcompute-<name>:dev` tags.
+2. Start the host worker and confirm a healthy heartbeat at `GET /v1/workers`.
+   Run `mesh-worker pause` in another terminal, submit a
+   [container job](api.md#post-v1jobs) using the success image and check
+   that it stays queued. Resume and verify success and zero reservations.
+3. Run a sleep job with one allowed attempt. Use `drain` and verify the job
+   completes while subsequent work waits. Resume and start another sleep job.
+4. Stop the test controller and run `stop-all` from the host. Check for
+   `PAUSED` and no owned workload in the guest. Press Ctrl-C in the agent
+   terminal. Restart the controller and verify eventual lease recovery.
+   Resume explicitly before testing further jobs.

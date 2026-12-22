@@ -1,11 +1,11 @@
 # MeshCompute Architecture Guide
 
 The companion PDF records the Phase 8 snapshot at `f77645a`. This Markdown
-guide includes continuous execution and Phase 9 observability.
+guide includes continuous execution, Phase 9 observability and Phase 11 worker hosts.
 
 ## 1. Purpose and scope
 
-MeshCompute coordinates non-sensitive container workloads on provider-owned Linux machines. A central controller records jobs, assigns temporary execution leases, and accounts for contributed CPU and memory. Workers initiate all controller communication and execute workloads through local Podman or Docker APIs.
+MeshCompute coordinates non-sensitive Linux container workloads on provider-owned Linux, macOS and Windows machines. A central controller records jobs, assigns temporary execution leases, and accounts for contributed CPU and memory. Workers initiate all controller communication and execute workloads through local Podman or Docker APIs.
 
 Providers retain control over the resources they contribute. Leases, bounded retries, and reconciliation let the local compute MVP recover work across workers.
 
@@ -17,7 +17,9 @@ Providers retain control over the resources they contribute. Leases, bounded ret
 flowchart TD
     R[Requester or operator] -->|HTTP job API| C[FastAPI controller]
     C -->|SQLAlchemy transactions| D[(PostgreSQL)]
-    W[Python worker agent] -->|Outbound HTTP: heartbeat, claim, result| C
+    M[macOS CLI] -->|Podman Machine SSH| W
+    N[Windows CLI] -->|WSL2| W
+    W[Linux worker agent] -->|Outbound HTTP: heartbeat, claim, result| C
     P[Local provider controls] -->|Local settings and IPC| W
     W -->|Unix socket API| E[Podman or Docker]
     E -->|Create and constrain| J[Workload container]
@@ -29,6 +31,7 @@ flowchart TD
 | FastAPI controller | Worker/job APIs, authenticated attempt mutations, recovery task | `controller/main.py`, `controller/api/` |
 | Claim scheduler | Select oldest fitting queued job; reserve resources atomically | `controller/scheduler/claims.py` |
 | PostgreSQL | Durable job/attempt state, worker identities, reservation ledger, lease deadlines | `controller/models/` |
+| Host CLI | Select the Linux environment, pass command settings and supervise the guest | `worker/main.py`, `worker/host.py`, `worker/guest.py` |
 | Worker agent | Reconcile, heartbeat, claim, renew, execute and report | `worker/agent/` |
 | Container executor | Engine selection, image acquisition, isolation policy, output and cleanup | `worker/executors/` |
 | Provider controls | Local participation settings and stop-all, independent of controller availability | `worker/preemption/control.py` |
@@ -37,6 +40,23 @@ flowchart TD
 The controller does not push commands to workers or connect to their container engines. Workers do not access PostgreSQL. Workload network access is disabled, but the host engine can contact a registry to acquire an image. No message broker, object store, Kubernetes cluster, or peer-to-peer discovery service is present.
 
 The local Compose file runs PostgreSQL 17 only. The controller runs as a Uvicorn process and workers run as Python processes. Default database and controller listeners are on loopback. This layout can represent multiple logical worker identities on one lab host; it does not prove those identities have separate physical capacity.
+
+### Worker hosts
+
+Linux invokes the agent directly. The macOS and Windows launchers run a fixed
+command as the selected guest user. A private stdin pipe carries arguments
+and an allowlist of settings. Local controls omit the bearer token. Closing
+the pipe or interrupting the host CLI tells a live guest agent to follow its
+normal shutdown path. If the guest disappears, lease expiry and startup
+reconciliation still handle interrupted work.
+
+The Linux environment owns the execution lock, provider settings, engine
+socket, container cleanup and loopback metrics listener. Use the same guest,
+Linux account and state directory for every command for that identity.
+Controls work without a controller connection while the guest is reachable.
+The agent reports Linux-visible resources and CPU architecture. VM sizing
+and other activity on the desktop can affect the resources available to it.
+See [worker host setup](../development.md#phase-11-worker-hosts).
 
 ## 3. Ownership and resource accounting
 

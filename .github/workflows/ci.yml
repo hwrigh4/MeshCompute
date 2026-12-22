@@ -1,4 +1,4 @@
-name: Linux CI
+name: MeshCompute CI
 
 on:
   push:
@@ -8,6 +8,25 @@ permissions:
   contents: read
 
 jobs:
+  desktop:
+    name: Worker launcher (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, windows-2025]
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: '3.14'
+      # Test the native launchers without requiring nested virtualization.
+      - name: Host CLI and guest transport regressions
+        run: python -m unittest -v local_test.test_host
+
   test:
     name: Linux (${{ matrix.engine }})
     runs-on: ubuntu-24.04
@@ -53,7 +72,7 @@ jobs:
           .venv/bin/python -m pip install -e .
 
       - name: Worker regressions and example source checks
-        run: make test-continuous-unit examples-check
+        run: make test-host-unit test-continuous-unit examples-check
 
       - name: Migrate PostgreSQL and check for schema drift
         run: |
@@ -72,6 +91,7 @@ jobs:
         run: |
           "$MESHCOMPUTE_WORKER_CONTAINER_ENGINE" version
           .venv/bin/python -m local_test.engines --engine "$MESHCOMPUTE_WORKER_CONTAINER_ENGINE" --require
+          .venv/bin/mesh-worker doctor
           make "examples-build-$MESHCOMPUTE_WORKER_CONTAINER_ENGINE"
 
       - name: Podman CLI and resource limits

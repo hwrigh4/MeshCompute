@@ -103,8 +103,16 @@ async def execute_leased(settings, executor, assignment, store, live):
             live.preempt('worker_stopping')
         if not work.cancelling():
             work.cancel()
-        with suppress(asyncio.CancelledError):
-            await asyncio.shield(work)
+        try:
+            with suppress(asyncio.CancelledError):
+                await asyncio.shield(work)
+        except (LeaseLost, ReportingFailed) as exc:
+            # An offline report after stop-all must not replace shutdown with
+            # a retryable error and let the continuous poll loop run again.
+            if not live.continuous or not live.cleaned or isinstance(exc, CleanupUnconfirmed):
+                raise
+            event(logger, 'worker.shutdown_report_unresolved', level=logging.WARNING,
+                  worker_id=settings.id, attempt_id=assignment.attempt_id, error_type=type(exc).__name__)
         raise
     finally:
         preemption.cancel()

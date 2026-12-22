@@ -135,8 +135,7 @@ Do not build these until the core system works:
 - blockchain
 - GPU scheduling
 - distributed model training
-- Windows workers
-- macOS workers
+- Native Windows and macOS workload execution
 - PS5/Xbox clients
 - smart-TV clients
 - WASM execution
@@ -223,7 +222,9 @@ Initial stack:
 - OCI container-engine API integration
 - Podman and Docker adapters
 
-Linux is the only required MVP worker platform.
+Linux is the worker execution platform. Phase 11 adds host launchers for
+macOS through Podman Machine and Windows through WSL2. All three platforms
+run the same Linux agent, local provider controls and restricted OCI executor.
 
 Container jobs use the generic `container` runtime. The requester should not normally care whether a compatible worker fulfills that runtime with Podman or Docker.
 
@@ -1041,6 +1042,16 @@ Only after the end-to-end prototype works, add:
 - preemption tests
 - resource-accounting tests
 - executor security tests
+
+### Phase 11 — Cross-platform worker hosts
+
+- Keep direct Linux execution and the existing Podman and Docker adapters.
+- Let providers select a Podman Machine on macOS or a WSL2 distribution on Windows.
+- Install the agent only on explicit request. Keep provider state and local
+  resource reclamation in the selected Linux environment.
+- Report the CPU architecture and capacity available to Linux. Preserve
+  the agent's lease, heartbeat, cleanup and reconciliation behavior.
+- Keep worker credentials out of command arguments, saved settings and local controls.
 
 ### Later product phase — Provider web dashboard
 

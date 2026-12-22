@@ -9,7 +9,8 @@ is the product and architecture source of truth.
 - [Architecture guide](docs/architecture/architecture.md): components, state, scheduling, execution and recovery.
 - [Operations runbook](docs/architecture/operations.md): setup, commands, troubleshooting and validation.
 - [API reference](docs/api.md): controller endpoints, authentication, schemas, leases, and reconciliation.
-- [Linux CI](docs/development.md#phase-10-linux-ci) runs regression and integration tests on Podman and Docker for every push and pull request.
+- [Worker setup for Linux, macOS and Windows](docs/development.md#phase-11-worker-hosts) covers guest selection, registration and provider controls.
+- [Continuous integration](docs/development.md#phase-10-linux-ci) runs Linux integration tests and desktop launcher checks on every push and pull request.
 - [PDF downloads](docs/architecture/README.md#read-more).
 
 These guides describe implementation baseline `f77645a` and identify differences
@@ -91,6 +92,25 @@ database while preserving its data, run `docker compose down`.
 Run `make test-continuous-unit` for focused worker regression checks. The
 [development guide](docs/development.md#continuous-worker-validation) covers
 the Linux integration scenario and its PostgreSQL and engine prerequisites.
+
+## Worker platforms
+
+| Provider host | Where jobs run | Engine |
+| --- | --- | --- |
+| Linux | Directly on Linux | Rootless Podman or Docker |
+| macOS | A running Podman Machine selected by `MESHCOMPUTE_WORKER_PODMAN_MACHINE` | Podman |
+| Windows | A WSL2 distribution selected by `MESHCOMPUTE_WORKER_WSL_DISTRO` | Podman or Docker inside Linux |
+
+On macOS and Windows run `mesh-worker setup` from the checkout to install the
+agent in your selected guest. Run `mesh-worker doctor` on any platform to check
+the Linux engine API before enrolling. The [desktop instructions](docs/development.md#phase-11-worker-hosts)
+include PowerShell commands and guest networking. The Windows launcher still
+needs end-to-end validation on a real WSL2 host.
+
+The same `mesh-worker run`, `work-once`, `status`, `pause`, `drain`, `resources`,
+`resume` and `stop-all` commands work through the host CLI. Jobs use Linux
+container images. Choose multi-architecture images for a mixed ARM64 and x86-64
+fleet because scheduling currently checks runtime and capacity only.
 
 ## Register and start a Linux worker
 

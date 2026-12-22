@@ -15,7 +15,7 @@ import httpx
 from common.schemas.assignments import WorkAssignment
 from common.schemas.attempts import AttemptResult, AttemptView
 from worker.agent.claim import ClaimFailed, ClaimRejected, claim_once
-from worker.agent.execution import CleanupUnconfirmed, execute_leased, poll_work, report, work_once
+from worker.agent.execution import CleanupUnconfirmed, ReportingFailed, execute_leased, poll_work, report, work_once
 from worker.config import WorkerSettings
 from worker.preemption.control import ControlStore, LiveAttempt, command
 
@@ -189,7 +189,10 @@ class ContinuousWorkerTests(IsolatedAsyncioTestCase):
     async def test_shutdown_does_not_interrupt_cleanup_started_by_stop_all(self):
         await self.assert_shutdown_cleanup(stop_first=True)
 
-    async def assert_shutdown_cleanup(self, *, stop_first):
+    async def test_offline_stop_all_report_cannot_turn_shutdown_into_a_poll_retry(self):
+        await self.assert_shutdown_cleanup(stop_first=True, offline=True)
+
+    async def assert_shutdown_cleanup(self, *, stop_first, offline=False):
         self.assignment._lease_deadline = asyncio.get_running_loop().time() + 30
         live = LiveAttempt(self.settings, self.assignment, 0, continuous=True)
         running, cleaning, allow_cleanup = asyncio.Event(), asyncio.Event(), asyncio.Event()
@@ -215,6 +218,8 @@ class ContinuousWorkerTests(IsolatedAsyncioTestCase):
             if action == 'result':
                 backend.cleanup.assert_awaited_once()
                 self.assertEqual(payload.state, 'PREEMPTED')
+                if offline:
+                    raise ReportingFailed('controller unavailable')
             return Mock()
 
         backend.wait.side_effect = wait_for_interruption
