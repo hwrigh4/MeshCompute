@@ -118,12 +118,17 @@ Worker-authenticated.
 
 Requests one compatible queued job for the worker.
 
-No job ID is supplied by the worker. Scheduling remains controller-owned.
+Scheduling remains controller-owned. The optional JSON body
+`{"single_attempt": true}` requires the worker to have no active attempt.
+Continuous workers use this guard. The controller checks it inside the same
+transaction and worker row lock used for allocation. An empty or omitted body
+keeps the resource-based claim behavior.
 
 Returns:
 
 - HTTP 200 with a `WorkAssignment`
-- HTTP 204 when no work is available or the worker is ineligible
+- HTTP 204 when no work is available, the worker is ineligible, or the
+  single-attempt guard finds existing work
 
 Representative response:
 

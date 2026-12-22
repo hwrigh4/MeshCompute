@@ -101,6 +101,23 @@ def concurrent_claim(lab):
     check(job_state(lab, j) == "RUNNING", "claimed job not RUNNING")
 
 
+def single_attempt_claim(lab):
+    worker = lab.register("continuous", 4, 4096)
+    first = lab.submit("first")
+    second = lab.submit("second")
+    claims = parallel([lambda: lab.claim(worker, single_attempt=True) for _ in range(4)])
+    assignments = [claim for claim in claims if claim is not None]
+    check(len(assignments) == 1, "single-attempt claims must serialize even when both jobs fit")
+    assignment = assignments[0]
+    check(assignment["job_id"] == first["id"] and job_state(lab, second) == "QUEUED", "wrong job assigned")
+    check(ledger(lab, worker) == (1, 1024), "one allocation expected")
+    lab.request("POST", f"/v1/workers/{worker['id']}/attempts/{assignment['attempt_id']}/result",
+                headers=lab.auth(worker), json={"state": "PREEMPTED", "failure_reason": "PROVIDER_PREEMPTED"})
+    next_assignment = lab.claim(worker, single_attempt=True)
+    check(next_assignment is not None and next_assignment["job_id"] == second["id"], "terminal attempt blocked next claim")
+    check(ledger(lab, worker) == (1, 1024), "released reservation was retained")
+
+
 def oversubscription(lab, memory=False):
     w = lab.register("busy", 4, 4096)
     for i in range(6):
@@ -146,6 +163,7 @@ SCENARIOS = {
     "docker-only": lambda lab: engine_only(lab, "docker"),
     "stale": stale,
     "concurrent-claim": concurrent_claim,
+    "single-attempt-claim": single_attempt_claim,
     "oversubscription": oversubscription,
     "memory-oversubscription": lambda lab: oversubscription(lab, memory=True),
     "cancellation-race": cancellation_race,
@@ -156,7 +174,7 @@ def run(lab, name, yes):
     if name == "all":
         selected = list(SCENARIOS)
     elif name == "concurrency":
-        selected = ["concurrent-claim", "oversubscription", "memory-oversubscription", "cancellation-race"]
+        selected = ["concurrent-claim", "single-attempt-claim", "oversubscription", "memory-oversubscription", "cancellation-race"]
     elif name in SCENARIOS:
         selected = [name]
     else:

@@ -8,6 +8,7 @@ from common.schemas.jobs import JobResources
 
 class ClaimRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
+    single_attempt: bool = False
 
 
 class WorkAssignment(LeaseTiming):

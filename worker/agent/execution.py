@@ -1,4 +1,4 @@
-"""One assignment, local execution, and bounded idempotent reporting."""
+"""Sequential assignment execution and bounded idempotent reporting."""
 import asyncio
 from contextlib import suppress
 import logging
@@ -12,7 +12,8 @@ from common.logging import event, attempt_context
 from worker import metrics
 from common.schemas.attempts import AttemptResult, AttemptStart, AttemptView
 from common.schemas.states import AttemptState
-from worker.agent.claim import claim_once
+from worker.agent.backoff import RetryDelay
+from worker.agent.claim import claim_once, ClaimFailed, ClaimRejected
 from worker.agent.leases import LeaseKeeper, LeaseLost
 from worker.agent.reconciliation import observed, report_absence
 from worker.agent.loop import run_agent
@@ -24,6 +25,10 @@ logger = logging.getLogger(__name__)
 
 class ReportingFailed(RuntimeError):
     pass
+
+
+class CleanupUnconfirmed(ReportingFailed):
+    """Require local inspection when execution cleanup cannot be confirmed."""
 
 
 async def report(settings, assignment, action, payload, lease=None):
@@ -58,9 +63,12 @@ async def report(settings, assignment, action, payload, lease=None):
     raise ReportingFailed(f'{action} outcome unresolved for attempt {assignment.attempt_id}; inspect controller state. No new claim or assumed release.')
 
 
-async def execute_assignment(settings, executor, assignment):
+async def execute_assignment(settings, executor, assignment, *, continuous=False):
     store = ControlStore(settings)
-    async with LiveAttempt(settings, assignment) as live:
+    stop_sequence = assignment._provider_stop_sequence
+    if stop_sequence is None:
+        stop_sequence = store.read().stop_sequence
+    async with LiveAttempt(settings, assignment, stop_sequence, continuous=continuous) as live:
         return await execute_leased(settings, executor, assignment, store, live)
 
 
@@ -71,7 +79,7 @@ async def execute_leased(settings, executor, assignment, store, live):
     async def execute():
         await lease.ready.wait()
         lease.check()
-        return await _execute_assignment(settings, executor, assignment, lease, live)
+        return await _execute_assignment(settings, executor, assignment, lease, live, store)
 
     work = asyncio.create_task(execute())
     preemption = asyncio.create_task(live.watch(store))
@@ -82,16 +90,19 @@ async def execute_leased(settings, executor, assignment, store, live):
         if preemption in done:
             work.cancel()
             try:
-                return await work
+                return await asyncio.shield(work)
             finally:
                 await preemption  # Surface invalid local state only after cleanup.
         lease.lose()
         work.cancel()
         with suppress(asyncio.CancelledError, LeaseLost):
-            await work
+            await asyncio.shield(work)
         raise LeaseLost(lease.reason)
     except asyncio.CancelledError:
-        work.cancel()
+        if live.continuous and not live.cleaned:
+            live.preempt('worker_stopping')
+        if not work.cancelling():
+            work.cancel()
         with suppress(asyncio.CancelledError):
             await asyncio.shield(work)
         raise
@@ -101,7 +112,7 @@ async def execute_leased(settings, executor, assignment, store, live):
         await asyncio.gather(preemption, keeper, return_exceptions=True)
 
 
-async def _execute_assignment(settings, executor, assignment, lease, live):
+async def _execute_assignment(settings, executor, assignment, lease, live, store):
     launched = None
     context = dict(worker_id=settings.id, job_id=assignment.job_id, attempt_id=assignment.attempt_id)
     backend = None
@@ -110,6 +121,8 @@ async def _execute_assignment(settings, executor, assignment, lease, live):
     interrupted = False
     missing = False
     try:
+        if live.blocked(store.read(), admitting=True):
+            raise asyncio.CancelledError
         backend = await executor.select()
         backend.worker_id = settings.id
         result.container_engine = backend.engine
@@ -122,6 +135,8 @@ async def _execute_assignment(settings, executor, assignment, lease, live):
         started_view = await report(settings, assignment, 'start', AttemptStart(container_engine=backend.engine), lease)
         event(logger, 'attempt.started', **attempt_context(started_view))
         lease.check()
+        if live.blocked(store.read()):
+            raise asyncio.CancelledError
         try:
             async with asyncio.timeout(assignment.timeout_seconds):
                 await backend.start()
@@ -160,7 +175,7 @@ async def _execute_assignment(settings, executor, assignment, lease, live):
                     interrupted = not lease.lost and not live.preempted
                     await asyncio.shield(cleanup)
             except (ExecutionError, httpx.HTTPError, OSError, TimeoutError):
-                raise ReportingFailed(f'Cleanup unresolved for attempt {assignment.attempt_id}; inspect its labeled container and controller reservation') from None
+                raise CleanupUnconfirmed(f'Cleanup unresolved for attempt {assignment.attempt_id}; inspect its labeled container and controller reservation') from None
         if launched is not None:
             metrics.execution_time.labels(backend.engine).observe(monotonic() - launched)
         observed(settings, assignment.attempt_id, False)
@@ -188,7 +203,51 @@ async def _execute_assignment(settings, executor, assignment, lease, live):
     return view
 
 
-async def work_once(settings, executor):
+async def claim_and_execute(settings, executor, *, continuous):
+    assignment = await claim_once(settings, single_attempt=continuous)
+    if assignment is None:
+        return None
+    if continuous:
+        metrics.work_polls.labels('claimed').inc()
+    event(logger, 'attempt.claimed', worker_id=settings.id, job_id=assignment.job_id, attempt_id=assignment.attempt_id)
+    return await execute_assignment(settings, executor, assignment, continuous=continuous)
+
+
+async def poll_work(settings, executor):
+    retry = RetryDelay(settings)
+    retrying = False
+    while True:
+        try:
+            result = await claim_and_execute(settings, executor, continuous=True)
+        except ClaimRejected:
+            metrics.work_polls.labels('rejected').inc()
+            raise
+        except CleanupUnconfirmed:
+            metrics.work_polls.labels('cleanup_unconfirmed').inc()
+            raise
+        except (ClaimFailed, LeaseLost, ReportingFailed) as exc:
+            # An ambiguous response may have committed. The next cycle must
+            # reconcile again before sending a fresh claim. Never adopt or
+            # execute the unconfirmed assignment.
+            outcome = 'claim_unresolved' if isinstance(exc, ClaimFailed) else 'attempt_unresolved'
+            metrics.work_polls.labels(outcome).inc()
+            delay = retry.next_delay()
+            event(logger, 'worker.poll_retry',
+                  level=logging.DEBUG if retrying else logging.WARNING, worker_id=settings.id,
+                  outcome=outcome, error_type=type(exc).__name__, duration_seconds=round(delay, 3))
+            retrying = True
+            await asyncio.sleep(delay)
+            continue
+        if retrying:
+            event(logger, 'worker.poll_recovered', worker_id=settings.id)
+        retrying = False
+        retry.reset()
+        if result is None:
+            metrics.work_polls.labels('idle').inc()
+            await asyncio.sleep(settings.poll_interval_seconds)
+
+
+async def run_execution(settings, executor, *, continuous=False):
     # Linux abstract socket is an atomic process-lifetime lock, no credential or
     # runtime files. A second executor for this identity on this host must stop.
     lock = socket.socket(socket.AF_UNIX)
@@ -196,20 +255,23 @@ async def work_once(settings, executor):
         try:
             lock.bind(f'\0meshcompute-work-{os.getuid()}-{settings.id}')
         except OSError:
-            raise ReportingFailed('Another work-once process owns this local worker identity') from None
+            raise ReportingFailed('Another execution process owns this local worker identity') from None
         ready = asyncio.Event()
-        heartbeat = asyncio.create_task(run_agent(settings, executor, ready=ready))
+        heartbeat = asyncio.create_task(run_agent(settings, executor, ready=ready, continuous=continuous))
+
         async def work():
+            if continuous:
+                await ready.wait()
+                return await poll_work(settings, executor)
             try:
                 await asyncio.wait_for(ready.wait(), 30)
             except TimeoutError:
                 raise ReportingFailed('No confirmed heartbeat within 30 seconds; no claim made') from None
-            assignment = await claim_once(settings)
-            if assignment is None:
+            result = await claim_and_execute(settings, executor, continuous=False)
+            if result is None:
                 logger.info('No work (local controls or controller 204)')
-                return None
-            event(logger, 'attempt.claimed', worker_id=settings.id, job_id=assignment.job_id, attempt_id=assignment.attempt_id)
-            return await execute_assignment(settings, executor, assignment)
+            return result
+
         task = asyncio.create_task(work())
         try:
             done, _ = await asyncio.wait((task, heartbeat), return_when=asyncio.FIRST_COMPLETED)
@@ -220,12 +282,18 @@ async def work_once(settings, executor):
                 await heartbeat
             return await task
         finally:
-            if not task.done():
-                task.cancel()
+            try:
+                if not task.done():
+                    task.cancel()
+                    with suppress(asyncio.CancelledError):
+                        await task
+            finally:
+                heartbeat.cancel()
                 with suppress(asyncio.CancelledError):
-                    await task
-            heartbeat.cancel()
-            with suppress(asyncio.CancelledError):
-                await heartbeat
+                    await heartbeat
     finally:
         lock.close()
+
+
+async def work_once(settings, executor):
+    return await run_execution(settings, executor)

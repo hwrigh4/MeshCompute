@@ -1,7 +1,7 @@
 """Worker-local provider intent and live-session status. No credentials or recovery."""
 import asyncio
 import logging
-from contextlib import contextmanager, suppress
+from contextlib import asynccontextmanager, contextmanager, suppress
 import fcntl
 import json
 import os
@@ -29,6 +29,10 @@ class ProviderState(BaseModel):
     memory_mb: int = Field(ge=0)
     revision: int = Field(default=0, ge=0)
     stop_sequence: int = Field(default=0, ge=0)
+
+    @property
+    def accepts_work(self):
+        return self.participation == 'HEALTHY' and self.cpu > 0 and self.memory_mb > 0
 
 
 class ControlStore:
@@ -60,6 +64,22 @@ class ControlStore:
         fd = self.open('provider.lock', os.O_CREAT | os.O_RDWR)
         try:
             fcntl.flock(fd, fcntl.LOCK_EX)
+            yield
+        finally:
+            os.close(fd)
+
+    @asynccontextmanager
+    async def command_lock(self):
+        # Resume must wait for a concurrent stop-all's local cleanup to finish.
+        fd = self.open('command.lock', os.O_CREAT | os.O_RDWR)
+        try:
+            async with asyncio.timeout(70):
+                while True:
+                    try:
+                        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        break
+                    except BlockingIOError:
+                        await asyncio.sleep(.1)
             yield
         finally:
             os.close(fd)
@@ -116,9 +136,11 @@ def address(settings):
 
 
 class LiveAttempt:
-    """In-memory status only: never rediscover/adopt orphan containers on restart."""
-    def __init__(self, settings, assignment):
+    """Track a live attempt without adopting orphan containers on restart."""
+    def __init__(self, settings, assignment, stop_sequence, *, continuous=False):
         self.settings, self.assignment = settings, assignment
+        self.stop_sequence = stop_sequence
+        self.continuous = continuous
         self.preempted = False
         self.cleaned = False
         self.cleanup_done = asyncio.Event()
@@ -164,13 +186,26 @@ class LiveAttempt:
                 await writer.wait_closed()
             self.handlers.discard(task)
 
+    def preempt(self, reason):
+        if not self.preempted:
+            self.preempted = True
+            event(logging.getLogger(__name__), 'provider.attempt_preempting',
+                  worker_id=self.settings.id, attempt_id=self.assignment.attempt_id, outcome=reason)
+
+    def blocked(self, state, *, admitting=False):
+        if state.stop_sequence != self.stop_sequence:
+            self.preempt('stop_all')
+        elif admitting and not state.accepts_work:
+            self.preempt('participation')
+        elif (self.continuous or admitting) and (
+            self.assignment.resources.cpu > state.cpu or self.assignment.resources.memory_mb > state.memory_mb
+        ):
+            self.preempt('contribution')
+        return self.preempted
+
     async def watch(self, store):
-        baseline = self.assignment._provider_stop_sequence
-        if baseline is None:
-            baseline = store.read().stop_sequence
         while True:
-            if store.read().stop_sequence != baseline and not self.cleaned:
-                self.preempted = True
+            if not self.cleaned and not self.preempted and self.blocked(store.read()):
                 return
             await asyncio.sleep(.1)
 
@@ -194,6 +229,16 @@ async def live_status(settings):
 
 async def command(settings, action, cpu=None, memory=None):
     store = ControlStore(settings)
+    if action == 'status':
+        return await _command(settings, store, action, cpu, memory)
+    async with store.command_lock():
+        return await _command(settings, store, action, cpu, memory)
+
+
+async def _command(settings, store, action, cpu, memory):
+    # Publish PAUSED and advance the stop sequence before looking for a live
+    # session. In-flight claims must see the fence even if they have no socket yet.
+    state = store.read() if action == 'status' else store.update(action, cpu, memory)
     connection = None
     if action == 'stop-all':
         try:
@@ -202,7 +247,6 @@ async def command(settings, action, cpu=None, memory=None):
         except (ConnectionRefusedError, FileNotFoundError):
             pass
     try:
-        state = store.read() if action == 'status' else store.update(action, cpu, memory)
         if action == 'stop-all' and connection:
             reader, writer = connection
             if not same_user(writer):
@@ -210,8 +254,8 @@ async def command(settings, action, cpu=None, memory=None):
             writer.write(b'wait-clean\n')
             await writer.drain()
             async with asyncio.timeout(35):
-                reply = json.loads(await reader.readline())
-                if not reply.get('local_cleanup_confirmed'):
+                reply = await reader.readline()
+                if reply and not json.loads(reply).get('local_cleanup_confirmed'):
                     raise ControlError('Local cleanup was not confirmed')
     finally:
         if connection:
@@ -238,4 +282,4 @@ async def command(settings, action, cpu=None, memory=None):
                           'active_local_session': await live_status(settings)}, indent=2))
     else:
         print(f'Local {state.participation}: {state.cpu} CPU / {state.memory_mb} MiB. '
-              'Live heartbeat will advertise changes; active work is unchanged.')
+              'Live heartbeat will advertise changes.')

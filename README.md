@@ -18,7 +18,8 @@ use the guides for a consolidated view of current behavior at that baseline.
 Phases 1–4 implement the FastAPI/PostgreSQL controller, Linux worker heartbeats,
 Podman/Docker capability detection, a persisted job queue, and atomic worker-pull
 assignment with resource reservations. Phase 5 adds restricted container execution,
-bounded results, and atomic reservation release through `mesh-worker work-once`.
+bounded results, and atomic reservation release. Use `mesh-worker run` for
+continuous execution or `mesh-worker work-once` for a single job.
 Phase 6 adds persisted ownership leases, renewal, and LOST retry/recovery.
 Phase 7 adds persistent local provider controls and PREEMPTED retries;
 `mesh-worker stop-all` reclaims live workloads without controller connectivity.
@@ -86,7 +87,9 @@ curl --fail 'http://127.0.0.1:8000/v1/workers?limit=100&offset=0'
 To check migration/model consistency, run `alembic check`. To stop the local
 database while preserving its data, run `docker compose down`.
 
-No automated test suite is included at this phase, per `AGENTS.md` and `PROJECT.md`.
+Run `make test-continuous-unit` for focused worker regression checks. The
+[development guide](docs/development.md#continuous-worker-validation) covers
+the Linux integration scenario and its PostgreSQL and engine prerequisites.
 
 ## Register and start a Linux worker
 
@@ -108,8 +111,8 @@ export MESHCOMPUTE_WORKER_TOKEN=$(printf '%s' "$registration" | python -c \
 unset registration
 export MESHCOMPUTE_WORKER_CPU_LIMIT=2
 export MESHCOMPUTE_WORKER_MEMORY_LIMIT_MB=4096
-mesh-worker
-# Alternatively: python -m worker.main
+mesh-worker run
+# Alternatively: python -m worker.main run
 ```
 
 Configuration comes from environment variables, with prefix `MESHCOMPUTE_WORKER_`:
@@ -125,6 +128,15 @@ Configuration comes from environment variables, with prefix `MESHCOMPUTE_WORKER_
 | `PODMAN_SOCKET` | `$XDG_RUNTIME_DIR/podman/podman.sock` | Local Podman API socket; falls back to `/run/user/<uid>/podman/podman.sock` |
 | `CONTAINER_ENGINE` | `auto` | `auto`, `podman`, or `docker`; required engine readiness |
 | `STATE_DIR` | `$XDG_STATE_HOME/meshcompute` or `~/.local/state/meshcompute` | Secure per-worker provider settings; no credentials |
+| `POLL_INTERVAL_SECONDS` | `2` | Idle polling interval in `run` |
+| `MAX_POLL_BACKOFF_SECONDS` | `30` | Maximum retry delay in `run`, at least the poll interval |
+
+`run` keeps heartbeating while idle or executing. It runs one job at a time and
+polls again after cleanup and result reporting. Transient controller failures
+use bounded exponential backoff with jitter. An ambiguous claim or result
+requires reconciliation before another claim. Use a separate registered
+identity for each agent. The no-argument command runs only heartbeats and
+reconciliation, and `work-once` still exits after at most one assignment.
 
 For 4 CPUs and 8 GiB, set `CPU_LIMIT=4` and `MEMORY_LIMIT_MB=8192` using the full
 environment names above. Limits above detected host capacity are capped at that
@@ -134,6 +146,10 @@ the provider state on first use. Stored settings then take precedence; use
 `mesh-worker resources --cpu 4 --memory 8192` to change them without restarting.
 `pause`, `resume`, `drain`, `stop-all`, and `status` are also local controls. See
 the [provider workflow](docs/development.md#phase-7-local-provider-controls).
+Pause and drain let an admitted job finish. In `run`, lowering the contribution
+below the active job's requirements preempts it locally. `stop-all` reclaims
+work and leaves the worker paused until resumed. SIGINT and SIGTERM in `run`
+stop polling and clean active work before attempting to report preemption.
 
 The worker does not read `.env` or create a credential file. Keep the token out
 of command-line arguments and logs; unset `MESHCOMPUTE_WORKER_TOKEN` when done.
@@ -185,7 +201,7 @@ for socket setup. A different socket can be configured explicitly.
 With `CONTAINER_ENGINE=auto`, either usable engine makes the agent healthy.
 Explicit `podman` or `docker` requires that engine to be usable; otherwise the
 agent reports `DEGRADED`, even if the other engine is available. Both engines'
-actual availability is still advertised. No execution selection policy is implemented.
+actual availability is still advertised.
 Engine metadata is optional for older heartbeat clients; omitted metadata is
 stored as unknown (`null`). When supplied, it must agree with `executors.container`.
 
@@ -200,9 +216,9 @@ stored as unknown (`null`). When supplied, it must agree with `executors.contain
 | `PAUSED` | Advertised participation state: no new work |
 | `OFFLINE` | Last heartbeat is more than 30 seconds old |
 
-The agent currently reports `HEALTHY` or `DEGRADED`. `PAUSED` and `DRAINING` are
-represented in the protocol, but local control commands are not implemented yet.
-Fresh heartbeats preserve those participation states. Staleness overrides them
+The agent reports `HEALTHY` or `DEGRADED` during normal participation and
+advertises `PAUSED` or `DRAINING` after the corresponding local control.
+Staleness overrides these states
 in listing responses. A fresh heartbeat recovers an offline worker, but cannot
 make a worker reporting runtime failure or no usable executors healthy. The
 controller checks advertised executor availability generically; only the current
@@ -365,14 +381,15 @@ attempt-number unique index also covers lookups by job ID.
 
 Job `RUNNING` means assigned and attempt `LEASED` means reserved. A diagnostic
 `claim` launches no container and does not renew; its 30-second lease expires.
-`work-once` maintains heartbeats and attempt renewals throughout execution.
+`run` and `work-once` maintain heartbeats and attempt renewals throughout execution.
 Expired attempts become LOST, release their reservation, and requeue only while
 `max_attempts` permits. Ordinary failures/timeouts remain terminal. Lease expiry
 is authoritative even before the recovery scan; stale workers cannot report a
 result. Persisted deadlines survive controller restarts. Hard worker death can
 leave orphan containers and overlapping retry execution (at least once).
 Reducing contribution below existing reservations leaves zero allocatable capacity
-and blocks further claims; it does not preempt or release existing assignments.
+until the controller records a result or recovers the lease. In `run`, the
+worker also reclaims a workload that exceeds the new local contribution.
 
 For a local smoke check, register two logical workers, advertise 2 CPU/4096 MiB
 and 4 CPU/8192 MiB, submit fitting and oversized jobs, and invoke claims using

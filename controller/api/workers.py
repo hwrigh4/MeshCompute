@@ -82,7 +82,7 @@ def claim(
     session: DatabaseSession,
     payload: Annotated[ClaimRequest | None, Body()] = None,
 ) -> WorkAssignment | Response:
-    assignment = claim_job(session, worker.id)
+    assignment = claim_job(session, worker.id, single_attempt=payload.single_attempt if payload else False)
     if assignment is None:
         return Response(status_code=204)
     return assignment

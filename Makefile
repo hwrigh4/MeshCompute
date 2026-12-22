@@ -121,3 +121,10 @@ test-reconciliation:
 .PHONY: test-observability
 test-observability:
 	$(PYTHON) -m local_test.observability
+
+.PHONY: test-continuous test-continuous-unit
+test-continuous:
+	$(PYTHON) -m local_test.continuous
+
+test-continuous-unit:
+	$(PYTHON) -m unittest local_test.test_continuous

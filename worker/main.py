@@ -13,18 +13,26 @@ from worker.agent.loop import HeartbeatRejected, run_agent
 from worker.agent.claim import ClaimFailed, claim_once
 from worker.agent.leases import LeaseLost
 from worker.agent.reconciliation import reconcile, ReconciliationFailed
-from worker.agent.execution import ReportingFailed, work_once
+from worker.agent.execution import ReportingFailed, run_execution
 from worker.config import WorkerSettings
 from worker.preemption.control import ControlError, command
 from worker.executors.container import ContainerExecutor
 
 
-async def serve(settings: WorkerSettings, execute: bool = False) -> None:
+async def serve(settings: WorkerSettings, action: str | None = None) -> None:
     loop = asyncio.get_running_loop()
     executor = ContainerExecutor(settings.podman_socket, settings.docker_socket, settings.container_engine)
-    agent = asyncio.create_task(work_once(settings, executor) if execute else run_agent(settings, executor))
+    agent = asyncio.create_task(
+        run_execution(settings, executor, continuous=action == 'run')
+        if action in ('run', 'work-once') else run_agent(settings, executor)
+    )
+
+    def stop():
+        if not agent.cancelling():
+            agent.cancel()
+
     for sig in (signal.SIGINT, signal.SIGTERM):
-        loop.add_signal_handler(sig, agent.cancel)
+        loop.add_signal_handler(sig, stop)
     try:
         with suppress(asyncio.CancelledError):
             await agent
@@ -35,7 +43,7 @@ async def serve(settings: WorkerSettings, execute: bool = False) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="MeshCompute worker: heartbeat, execution, and local provider controls")
-    parser.add_argument("action", nargs="?", choices=["reconcile", "claim", "work-once", "status", "pause", "resume", "drain", "resources", "stop-all"], help="default: heartbeat; work-once: one execution; controls operate locally without a token")
+    parser.add_argument("action", nargs="?", choices=["reconcile", "claim", "work-once", "run", "status", "pause", "resume", "drain", "resources", "stop-all"], help="default: heartbeat; work-once: one execution; run: continuous sequential execution")
     parser.add_argument('--cpu', type=float, help='contributed logical CPUs (resources only)')
     parser.add_argument('--memory', type=int, help='contributed MiB (resources only)')
     args = parser.parse_args()
@@ -68,7 +76,7 @@ def main() -> None:
             assignment = asyncio.run(claim_once(settings))
             print(assignment.model_dump_json(indent=2) if assignment else "No work (local controls or controller 204)")
         else:
-            asyncio.run(serve(settings, execute=args.action == "work-once"))
+            asyncio.run(serve(settings, args.action))
     except (HeartbeatRejected, ClaimFailed, ReportingFailed, LeaseLost, ControlError, ReconciliationFailed, metrics.MetricsUnavailable) as exc:
         event(logger, "worker.failed", level=logging.ERROR, worker_id=settings.id, action=args.action or "heartbeat", error_type=type(exc).__name__)
         raise SystemExit(str(exc)) from None

@@ -70,17 +70,19 @@ Run from the repository root with the virtual environment active. See the runboo
 | `make dev-up COMPOSE=podman-compose` | Start the local database, migrate and run the controller in the foreground |
 | `make dev-state` | Inspect jobs, attempts and reservations |
 | `mesh-worker` | Heartbeat/reconciliation agent; does not execute jobs |
+| `mesh-worker run` | Continuously claim and execute one job at a time |
 | `mesh-worker work-once` | Claim and execute at most one job, then exit |
 | `mesh-worker pause` / `drain` / `resume` | Change participation; pause/drain leave active work running |
 | `mesh-worker stop-all` | Pause and reclaim this worker identity's workloads |
 | `mesh-worker reconcile` | Diagnose and reconcile local execution against controller state |
 | `make test-execution` | Exercise real end-to-end execution with a running controller |
+| `make test-continuous` | Exercise two real workers, controller outage, provider controls and lease recovery |
 
 ## Current limits
 
 - This is a trusted local MVP. Requester APIs and worker registration are unauthenticated; there is no public marketplace or production multi-tenancy.
-- Execution is explicit and one-shot. `claim` alone creates a reservation but launches nothing.
+- Continuous execution handles one attempt at a time per worker process. Use distinct worker identities across hosts.
 - Requester cancellation works only for queued jobs. Ordinary failures/timeouts are terminal; only `LOST` and `PREEMPTED` retry.
-- Lowering contribution does not currently preempt active work, despite the intended design in `PROJECT.md`; use `stop-all` to reclaim immediately.
+- `run` preempts work that exceeds revised contribution limits. `work-once` retains its original behavior on contribution changes after admission.
 - Workload networking is disabled. Output is limited to 64 KiB tails per stream; providers can inspect workloads and their data.
 - `make test-local` covers runtime and assignment checks, not every suite. Recovery/provider/reconciliation tests own their controller; scheduler tests require a destructive reset. Follow the runbook's setup table.

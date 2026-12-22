@@ -14,11 +14,11 @@ from controller.models.job import Job
 from controller.models.job_attempt import JobAttempt
 from controller.models.worker import Worker
 from controller.models.worker_allocation import WorkerAllocation
-from controller.services.lease_policy import controller_now, deadline, timing
+from controller.services.lease_policy import ACTIVE_ATTEMPTS, controller_now, deadline, timing
 from controller.services.worker_health import effective_worker_state
 
 
-def claim_job(session: Session, worker_id: UUID) -> WorkAssignment | None:
+def claim_job(session: Session, worker_id: UUID, *, single_attempt: bool = False) -> WorkAssignment | None:
     """Claim the oldest fitting job. The worker lock serializes its reservations."""
     worker = session.scalar(
         select(Worker).where(Worker.id == worker_id).with_for_update()
@@ -30,6 +30,14 @@ def claim_job(session: Session, worker_id: UUID) -> WorkAssignment | None:
         worker.last_heartbeat, worker.state, worker.executors, datetime.now(timezone.utc),
     ) != WorkerState.HEALTHY:
         metrics.no_work.labels("worker_ineligible").inc()
+        return None
+
+    if single_attempt and session.scalar(select(JobAttempt.id).where(
+        JobAttempt.worker_id == worker_id, JobAttempt.state.in_(ACTIVE_ATTEMPTS),
+    ).limit(1)) is not None:
+        # A timed-out claim can commit after the worker's reconciliation
+        # snapshot. Make the single-attempt check under the same worker lock.
+        metrics.no_work.labels("worker_busy").inc()
         return None
 
     allocations = session.scalars(select(WorkerAllocation).where(WorkerAllocation.worker_id == worker_id))

@@ -112,16 +112,19 @@ class RecoveryLab:
         w = saved[alias]
         with Session(self.lab.engine) as session:
             if session.get(Worker, UUID(w['id'])) is None:
-                raise LabError('Stale recovery credentials after reset; remove .meshcompute-lab/recovery-workers.json after inspecting configuration')
+                raise LabError(f'Stale lab credentials; check the database configuration for {self.lab.state_file.name}')
         return w
 
-    def spawn(self, w, execute=False):
+    def spawn(self, w, execute=False, *, action=None, env_overrides=None):
         env = os.environ.copy()
         env.setdefault("MESHCOMPUTE_WORKER_STATE_DIR", str(STATE_DIR / "provider-state"))
         env.update(MESHCOMPUTE_WORKER_CONTROLLER_URL=self.lab.url, MESHCOMPUTE_WORKER_ID=w['id'],
                    MESHCOMPUTE_WORKER_TOKEN=w['token'], MESHCOMPUTE_WORKER_CPU_LIMIT='1',
                    MESHCOMPUTE_WORKER_MEMORY_LIMIT_MB='256', MESHCOMPUTE_WORKER_CONTAINER_ENGINE=self.engine_name)
-        p = subprocess.Popen([sys.executable, '-m', 'worker.main', *(['work-once'] if execute else [])], env=env)
+        if env_overrides:
+            env.update(env_overrides)
+        action = action or ('work-once' if execute else None)
+        p = subprocess.Popen([sys.executable, '-m', 'worker.main', *([action] if action else [])], env=env)
         self.children.append(p)
         return p
 

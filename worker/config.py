@@ -3,7 +3,7 @@ from uuid import UUID
 import os
 from typing import Literal
 
-from pydantic import Field, HttpUrl, SecretStr, field_validator
+from pydantic import Field, HttpUrl, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -21,9 +21,17 @@ class WorkerSettings(BaseSettings):
     state_dir: Path = Field(default_factory=lambda: Path(os.environ.get('XDG_STATE_HOME', str(Path.home() / '.local/state'))) / 'meshcompute')
     docker_socket: str = "/var/run/docker.sock"
     container_engine: Literal["auto", "podman", "docker"] = "auto"
+    poll_interval_seconds: float = Field(default=2, ge=.1, le=300)
+    max_poll_backoff_seconds: float = Field(default=30, ge=.1, le=300)
     podman_socket: str = Field(default_factory=lambda: (
         f"{os.environ.get('XDG_RUNTIME_DIR', f'/run/user/{os.getuid()}')}/podman/podman.sock"
     ))
+
+    @model_validator(mode="after")
+    def valid_poll_backoff(self):
+        if self.max_poll_backoff_seconds < self.poll_interval_seconds:
+            raise ValueError("Maximum poll backoff must be at least the poll interval")
+        return self
 
     @field_validator("token")
     @classmethod

@@ -13,6 +13,7 @@ reconciliation_failures = counter(registry, 'reconciliation_failures_total', 'Un
 reconciliation_time = histogram(registry, 'reconciliation_duration_seconds', 'Whole local reconciliation pass duration.')
 orphans = counter(registry, 'reconciliation_orphans_removed_total', 'Confirmed owned orphan removals.', ['engine'])
 missing = counter(registry, 'reconciliation_missing_workloads_total', 'Confirmed missing-workload reports.')
+work_polls = counter(registry, 'worker_work_polls_total', 'Continuous execution poll events by outcome.', ['outcome'])
 
 
 class MetricsUnavailable(RuntimeError):

@@ -123,9 +123,10 @@ class Lab:
     def auth(w):
         return {"Authorization": f"Bearer {w['token']}"}
 
-    def claim(self, w):
+    def claim(self, w, *, single_attempt=False):
+        request = {"json": {"single_attempt": True}} if single_attempt else {}
         try:
-            response = self.request("POST", f"/v1/workers/{w['id']}/claim", headers=self.auth(w))
+            response = self.request("POST", f"/v1/workers/{w['id']}/claim", headers=self.auth(w), **request)
             return None if response.status_code == 204 else WorkAssignment.model_validate(response.json()).model_dump(mode="json")
         except (LabError, ValueError):
             print("Claim outcome may be ambiguous. Inspecting persisted state; the claim will NOT be retried.")
@@ -183,6 +184,7 @@ class Lab:
         (STATE_DIR / "recovery-workers.json").unlink(missing_ok=True)
         (STATE_DIR / "provider-workers.json").unlink(missing_ok=True)
         (STATE_DIR / "reconciliation-workers.json").unlink(missing_ok=True)
+        (STATE_DIR / "continuous-workers.json").unlink(missing_ok=True)
         print("Local lab state reset (schema and migration history preserved).")
 
 

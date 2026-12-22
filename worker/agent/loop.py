@@ -10,6 +10,7 @@ from common.logging import event
 from common.schemas.states import WorkerState
 from common.schemas.workers import WorkerHeartbeat
 from worker.config import WorkerSettings
+from worker.agent.backoff import RetryDelay
 from worker.executors.base import Executor
 from worker.resources.detection import detect_resources
 from worker.preemption.control import ControlStore
@@ -23,29 +24,35 @@ class HeartbeatRejected(RuntimeError):
     """A permanent controller response that requires operator intervention."""
 
 
-async def run_agent(settings: WorkerSettings, executor: Executor, ready: asyncio.Event | None = None) -> None:
+async def run_agent(settings: WorkerSettings, executor: Executor, ready: asyncio.Event | None = None,
+                    *, continuous: bool = False) -> None:
     # Scans are independent of heartbeats and lease renewal. The first complete
     # comparison gates startup; later failures never turn absence into evidence.
     initialized, reconnect = asyncio.Event(), asyncio.Event()
 
     async def comparisons():
+        backoff = RetryDelay(settings) if continuous else None
         while True:
             reconnect.clear()
+            delay = INTERVAL
             try:
                 await reconcile(settings)
                 initialized.set()
+                if backoff:
+                    backoff.reset()
             except ReconciliationRejected:
                 raise
             except ReconciliationFailed:
                 event(logger, 'reconciliation.incomplete', level=logging.WARNING, worker_id=settings.id)
+                delay = backoff.next_delay() if backoff else (INTERVAL if initialized.is_set() else 5)
             try:
-                await asyncio.wait_for(reconnect.wait(), INTERVAL if initialized.is_set() else 5)
+                await asyncio.wait_for(reconnect.wait(), delay)
             except TimeoutError:
                 pass
 
     async def heartbeats():
         await initialized.wait()
-        await _heartbeats(settings, executor, ready, reconnect)
+        await _heartbeats(settings, executor, ready, reconnect, continuous=continuous)
 
     comparisons_task = asyncio.create_task(comparisons())
     heartbeat_task = asyncio.create_task(heartbeats())
@@ -59,8 +66,9 @@ async def run_agent(settings: WorkerSettings, executor: Executor, ready: asyncio
         await asyncio.gather(comparisons_task, heartbeat_task, return_exceptions=True)
 
 
-async def _heartbeats(settings, executor, ready, reconnect):
+async def _heartbeats(settings, executor, ready, reconnect, *, continuous=False):
     disconnected = False
+    backoff = RetryDelay(settings) if continuous else None
     store = ControlStore(settings)
     psutil.cpu_percent(interval=None)  # Prime the utilization sample.
     agent_version = version("meshcompute")
@@ -92,6 +100,8 @@ async def _heartbeats(settings, executor, ready, reconnect):
                     event(logger, "controller.reconnected", worker_id=settings.id)
                     reconnect.set()
                     disconnected = False
+                if backoff:
+                    backoff.reset()
                 if ready is not None:
                     ready.set()
             except httpx.HTTPStatusError as exc:
@@ -103,14 +113,19 @@ async def _heartbeats(settings, executor, ready, reconnect):
                     ) from None
                 event(logger, "heartbeat.failed", level=logging.DEBUG if disconnected else logging.WARNING, worker_id=settings.id, outcome="controller_error")
                 disconnected = True
-                reconnect.set()
+                if not continuous:
+                    reconnect.set()
             except httpx.RequestError:
                 event(logger, "heartbeat.failed", level=logging.DEBUG if disconnected else logging.WARNING, worker_id=settings.id, outcome="connection_error")
                 disconnected = True
-                reconnect.set()
+                if not continuous:
+                    reconnect.set()
             except (OSError, RuntimeError, ValueError):
                 event(logger, "heartbeat.detection_failed", level=logging.WARNING, worker_id=settings.id)
             # Keep the normal cadence without overlapping requests or retry storms.
+            if disconnected and backoff:
+                await asyncio.sleep(backoff.next_delay())
+                continue
             elapsed = asyncio.get_running_loop().time() - started
             end = asyncio.get_running_loop().time() + max(1, HEARTBEAT_INTERVAL - elapsed)
             while asyncio.get_running_loop().time() < end and store.read().revision == revision:

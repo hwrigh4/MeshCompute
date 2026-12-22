@@ -1,17 +1,15 @@
 # MeshCompute Architecture Guide
 
-Version 1.0 · 5 October 2026 · Implementation snapshot `f77645a5bc2ea6b5e456bd1b8bd99957db30d4a4`
-
-> This guide and its PDF describe the Phase 8 snapshot above. Phase 9 metrics and
-> structured logging are documented in [development](../development.md#phase-9-logs-and-metrics).
+The companion PDF records the Phase 8 snapshot at `f77645a`. This Markdown
+guide includes continuous execution and Phase 9 observability.
 
 ## 1. Purpose and scope
 
 MeshCompute coordinates non-sensitive container workloads on provider-owned Linux machines. A central controller records jobs, assigns temporary execution leases, and accounts for contributed CPU and memory. Workers initiate all controller communication and execute workloads through local Podman or Docker APIs.
 
-The defining constraint is that providers can reclaim their machines. Reliability comes from leases, bounded retries, and reconciliation across unreliable workers. The current implementation is a local compute MVP; a paid marketplace, public multi-tenant service, and continuously polling execution agent are not implemented.
+Providers retain control over the resources they contribute. Leases, bounded retries, and reconciliation let the local compute MVP recover work across workers.
 
-This guide describes the code at the snapshot above. `PROJECT.md` remains the product and architecture source of truth. Section 9 explicitly records differences between that intended design and current behavior. The companion Operations Runbook covers commands and incident handling.
+`PROJECT.md` remains the product and architecture source of truth. The companion Operations Runbook covers commands and incident handling.
 
 ## 2. Components and communication
 
@@ -31,7 +29,7 @@ flowchart TD
 | FastAPI controller | Worker/job APIs, authenticated attempt mutations, recovery task | `controller/main.py`, `controller/api/` |
 | Claim scheduler | Select oldest fitting queued job; reserve resources atomically | `controller/scheduler/claims.py` |
 | PostgreSQL | Durable job/attempt state, worker identities, reservation ledger, lease deadlines | `controller/models/` |
-| Worker agent | Reconcile, heartbeat, explicitly claim, renew, execute and report | `worker/agent/` |
+| Worker agent | Reconcile, heartbeat, claim, renew, execute and report | `worker/agent/` |
 | Container executor | Engine selection, image acquisition, isolation policy, output and cleanup | `worker/executors/` |
 | Provider controls | Local participation settings and stop-all, independent of controller availability | `worker/preemption/control.py` |
 | Local lab | Repeatable runtime, assignment, execution and recovery checks | `local_test/`, `Makefile` |
@@ -46,14 +44,14 @@ Three authorities have different responsibilities: the provider controls actual 
 
 For each resource, schedulable capacity is `max(0, contributed capacity - active reservations)`. Physical capacity limits the advertised contribution. CPU utilization and currently free memory are telemetry, not the scheduling ledger. A healthy worker can contribute zero capacity and receive no work.
 
-Example: a host has 12 logical CPUs, contributes 8, and has 5 reserved. Its allocatable CPU is 3. If the provider changes contribution to 4 while reservations remain 5, allocatable CPU becomes 0. Current code leaves that active workload running; it does not automatically reclaim the excess.
+Example: a host has 12 logical CPUs, contributes 8, and has 5 reserved. Its allocatable CPU is 3. If contribution drops to 4, the controller reports zero allocatable CPU until it releases the reservation. A continuous worker independently preempts its local workload if it exceeds the revised contribution.
 
 Reservations use PostgreSQL `NUMERIC` CPU values and integer MiB memory. Job CPU requests and worker contributions are stored as floating-point values; claim code converts to decimal for reservation arithmetic and checks the float boundary again. Heartbeats never overwrite the reservation ledger.
 
 ### Scheduling transaction
 
 1. Lock the requesting worker row and reload its current contribution and capabilities.
-2. Require effective state `HEALTHY`, compatible runtime, and sufficient unreserved CPU and memory.
+2. Require effective state `HEALTHY`, compatible runtime, and sufficient unreserved CPU and memory. A single-attempt claim also checks for an active attempt under this lock.
 3. Select the oldest fitting `QUEUED` job, ordered by creation time then ID, using `FOR UPDATE SKIP LOCKED`.
 4. Create a numbered `LEASED` attempt, its allocation, and a persisted lease deadline; mark the job `RUNNING`.
 5. Commit all assignment changes before returning the assignment.
@@ -86,19 +84,22 @@ The API uses JSON over HTTP. Define `W = /v1/workers/{worker_id}` and `A = W/att
 | `POST /v1/workers/register` | Unauthenticated registration; returns UUID and plaintext token once; only token hash persists. |
 | `GET /v1/workers` | Unauthenticated listing with effective health and ledger-derived capacity. |
 | `POST W/heartbeat` | Worker bearer token; updates reported state/resources/capabilities. Does not renew attempt leases. |
-| `POST W/claim` | Worker bearer token; assignment or HTTP 204. Worker sends the actual claim once. |
+| `POST W/claim` | Worker bearer token; assignment or HTTP 204. Continuous workers send the optional single-attempt guard. |
 | `POST W/reconcile` | Worker bearer token; bounded view of expected and supplied attempt IDs. |
 | `POST A/start`, `A/renew`, `A/result`, `A/missing` | Worker bearer token plus assignment ownership and state checks. Results use one endpoint, not separate complete/fail/preempt endpoints. |
 | `POST /v1/jobs`, `GET /v1/jobs`, `GET /v1/jobs/{id}` | Unauthenticated submission and inspection in the local MVP. |
 | `POST /v1/jobs/{id}/cancel` | Cancels queued jobs; already-cancelled requests are idempotent; other states return 409. |
 | `GET /v1/attempts/{id}` | Unauthenticated inspection, including result and output tails. |
 | `GET /health` | Checks database connectivity; 200 or 503. Does not verify migrations. |
+| `GET /metrics` | Exposes controller Prometheus metrics in the local MVP. |
 
-OpenAPI is available at `/docs`. No `/metrics` route is implemented. Heartbeats carry active attempt observations, but the heartbeat handler neither persists those IDs nor uses an omitted ID to declare loss. Dedicated reconciliation performs that comparison.
+OpenAPI is available at `/docs`. Heartbeats carry active attempt observations. Dedicated reconciliation performs the comparison with controller state.
 
 ## 5. Execution and state lifecycle
 
-`mesh-worker` runs heartbeats and reconciliation. `mesh-worker claim` reserves one job without launching it. `mesh-worker work-once` owns heartbeats, claims at most one assignment, executes it, reports, and exits. It does not poll indefinitely. A local process lock prevents two `work-once` processes from executing the same worker identity on the same host/user; it is not a cross-host identity lock.
+`mesh-worker run` keeps a heartbeat and reconciliation task alive while a single execution loop polls. Startup waits for reconciliation and a confirmed heartbeat. Each cycle checks local participation and reconciles before one claim. The loop waits for execution, cleanup and result reporting before requesting another job. Idle polls wait the configured interval. Transient errors use bounded exponential backoff with jitter. Authentication or protocol rejection stops the worker when it requires operator intervention.
+
+`mesh-worker work-once` uses the same execution path and exits after at most one assignment. The no-argument command runs heartbeats and reconciliation, and `mesh-worker claim` is a reservation-only diagnostic. `run` and `work-once` share a local process lock keyed by host, user and worker identity. Assign distinct identities to agents on separate hosts.
 
 ```mermaid
 sequenceDiagram
@@ -107,7 +108,7 @@ sequenceDiagram
     participant D as PostgreSQL
     participant E as Container engine
     W->>C: Reconcile and heartbeat
-    W->>C: Claim once
+    W->>C: Claim one assignment
     C->>D: Lock, reserve, create leased attempt
     D-->>C: Commit
     C-->>W: Assignment and lease timings
@@ -149,6 +150,8 @@ An attempt begins `LEASED` and normally becomes `RUNNING`. Preparation failures 
 
 Results and allocation deletion commit atomically. An identical terminal-result replay returns the recorded result; a conflicting replay returns 409. An expired active lease cannot start, renew, or accept a new result, even before recovery scans it.
 
+If a claim response is lost, the worker has no assignment to execute. If start or result reporting is ambiguous after its bounded idempotent retries, the worker cleans up locally and leaves lease or reconciliation recovery to the controller. Both cases block a new claim until a fresh reconciliation confirms the identity is clear. If the worker cannot confirm local cleanup, it exits for inspection. A retry can execute the job elsewhere under the existing at-least-once model.
+
 ## 6. Leases, recovery and reconciliation
 
 | Timing | Current value | Meaning |
@@ -178,9 +181,9 @@ Execution has at-least-once semantics: a completed workload with an unrecorded r
 
 Provider settings persist in a per-worker `provider.json`, with owner-only directory/file permissions and atomic replacement. They contain participation, contribution and a stop sequence, not credentials. A same-user Unix socket communicates with a live execution session. These mechanisms require no controller token for local commands.
 
-Pause and drain block new claims and leave active work running. Resume allows claims when runtime health and capacity permit. Resource changes affect future claims and heartbeat advertisement. `stop-all` pauses participation, interrupts live work, waits for confirmed local cleanup and reclaims explicitly worker-labeled leftovers. Controller release occurs separately through an accepted result or recovery.
+Pause and drain block new work while admitted jobs finish. Resume allows claims when runtime health and capacity permit. In `run`, resource reductions preempt the active attempt if it no longer fits. `stop-all` publishes PAUSED and advances the stop sequence before inspecting live sessions. The worker checks this sequence on admission and before launch, and a concurrent resume waits for stop-all's local reclaim to finish.
 
-If stop-all can report a live preemption under its valid lease, the attempt becomes `PREEMPTED`. During disconnection, the controller may instead recover it as `LOST`. Ordinary SIGINT/SIGTERM interruption is not the dedicated provider-preemption path; current execution code can report `FAILED / WORKER_INTERRUPTED` when ownership remains valid.
+SIGINT and SIGTERM stop the `run` loop and reclaim its active container. Local cleanup precedes any result reporting. If the controller accepts the preemption under a live lease, the attempt becomes `PREEMPTED`; otherwise reconciliation or lease expiry releases the allocation. `work-once` retains its existing `WORKER_INTERRUPTED` behavior for ordinary signals.
 
 ## 8. Security and workload boundaries
 
@@ -201,17 +204,14 @@ Transport outside localhost requires HTTPS or an equivalently protected connecti
 
 | Intended design or future capability | Current snapshot | Consequence |
 | --- | --- | --- |
-| Preempt enough work after capacity reduction | Active work remains unchanged | Meaningful conflict with `PROJECT.md`; decide and implement reclamation semantics |
+| Preempt excess work after capacity reduction | `run` preempts its single attempt if it exceeds either limit | `work-once` preserves its legacy behavior after admission |
 | Selectively cancel a provider attempt | No local `cancel <attempt-id>` action | `stop-all` is the implemented reclaim control |
 | Requester cancellation | Queued jobs only | Active cancellation requires a new protocol/state path |
 | Global best-fit placement | Oldest fitting job per pull | No fleet-wide packing optimization |
 | Broad capability matching | Runtime and CPU/memory only | Architecture/platform compatibility is not enforced by scheduling |
-| Long-running execution agent | Explicit one-shot execution | Continuous polling and multiple concurrent jobs need deliberate design |
+| Multiple concurrent jobs per worker | One attempt per continuous agent | Concurrency requires admission, accounting and provider control design |
 | Active-attempt heartbeat reconciliation | IDs are observations; separate reconcile endpoint performs comparison | Do not infer loss from heartbeat omission |
-| Observability phase | Basic logs, health API and local lab checks | Prometheus metrics and production dashboards are not implemented |
 | Public/cloud operation | Local development topology | Authentication, deployment, backups, monitoring and operating policy remain future work |
-
-Older README phase text says execution selection, local controls and reconciliation are absent; current code implements them. Existing focused lab checks also supersede early statements that no tests exist. This guide preserves those distinctions instead of treating every roadmap item as complete.
 
 ## 10. Evidence and maintenance
 

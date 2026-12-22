@@ -146,7 +146,7 @@ environment-only. Do not share that directory or enable shell tracing around
 credentials. Reset removes the credential file and invalidates its database
 identities. Run one registration/seeding process at a time per checkout.
 
-Claims are always explicit, single requests; heartbeat loops never claim work.
+Each diagnostic claim is a single request. The helper heartbeat loops do not claim work.
 If a claim response fails after a commit, an assignment may still exist. Helpers
 inspect persisted state on failure and stop; they do not retry the claim. Inspect
 with `make dev-state` before any subsequent decision. This is diagnostics, not
@@ -179,6 +179,7 @@ no SQLite substitute, mocked scheduler, or production validation bypass is used.
 | `docker-only` | Simulated healthy Docker-only worker does likewise |
 | `stale` | Backdate a fixture heartbeat in the local DB; effective OFFLINE worker cannot claim |
 | `concurrent-claim` | Four workers race for one job; exactly one attempt/allocation exists |
+| `single-attempt-claim` | Four guarded requests for one worker find two fitting jobs. One reservation commits, and the next job can be claimed after release |
 | `oversubscription` | Six claims for one worker cannot over-reserve CPU |
 | `memory-oversubscription` | Six claims for one worker cannot over-reserve memory |
 | `cancellation-race` | Eight concurrent claim/cancel races each end either CANCELLED without allocations or RUNNING with exactly one allocation |
@@ -550,7 +551,7 @@ The production command is `mesh-worker work-once` (or
 controller settings from its environment. Production stores no credentials.
 The default `mesh-worker` remains heartbeat-only; `mesh-worker claim` remains a
 single diagnostic claim without execution. Work is sequential; a Linux abstract
-socket prevents simultaneous work-once executors for one identity on one host.
+socket prevents simultaneous `run` or `work-once` executors for one identity on one host.
 Do not share an identity across hosts or bypass helper locks.
 
 ### Phase 5.1 failure-path checks
@@ -841,12 +842,11 @@ through `effective_worker_state()`. Live heartbeats notice setting changes on a
 short local poll rather than requiring an agent restart. A controller outage
 can delay advertisement, but cannot undo local intent.
 
-Resource reductions update heartbeat contribution without killing existing work.
-The allocation ledger remains authoritative and allocatable capacity floors at
-zero until reservations fit. **This intentionally differs from PROJECT.md's
-future dynamic-capacity preemption rule:** the explicit Phase 7 scope requires
-preserving existing allocations on reduction. Reclaim immediately with stop-all.
-No automatic resource-pressure preemption was added.
+Resource reductions update the next heartbeat's advertised contribution. In
+`run`, the worker also preempts its active attempt if the new CPU or memory limit
+cannot cover it. The `work-once` Phase 7 checks still exercise its legacy behavior
+of letting an admitted attempt finish. Controller allocatable capacity floors at
+zero until the remaining reservations fit.
 
 `stop-all` persists PAUSED and a new stop-request sequence, then requests a local
 cleanup acknowledgement from the live execution session. A same-user Linux
@@ -855,8 +855,9 @@ remote control API. The execution coordinator notices the persisted request,
 cancels execution (including image/start preparation), and runs the existing
 attempt-label-verified stop/kill/cleanup path. Phase 8 additionally scans explicitly worker-labeled containers for local reclaim;
 it never adopts execution or touches unrelated containers. The monotonic stop sequence also covers a claim already in flight.
-Normal SIGINT/SIGTERM remains WORKER_INTERRUPTED; lease loss remains distinct.
-Stop-all leaves participation PAUSED until explicitly resumed.
+Normal SIGINT/SIGTERM in `work-once` can report `WORKER_INTERRUPTED`.
+In `run`, a live attempt can report `PREEMPTED` after cleanup. Stop-all leaves
+participation PAUSED until explicitly resumed.
 
 Local cleanup does not await HTTP reporting. The command waits for local cleanup
 confirmation with a bounded timeout and reports failure if it cannot confirm;
@@ -1071,7 +1072,7 @@ Worker-only image pulls and actual container launches cannot be inferred from
 controller state. An optional worker scrape server binds **only 127.0.0.1**:
 
 ```bash
-MESHCOMPUTE_WORKER_METRICS_PORT=9101 mesh-worker work-once
+MESHCOMPUTE_WORKER_METRICS_PORT=9101 mesh-worker run
 # While the worker process is alive, in another terminal:
 curl --fail http://127.0.0.1:9101/metrics
 ```
@@ -1087,6 +1088,9 @@ are included in the duration of one pass. Keep worker and controller targets
 separate: similarly named counters describe different observation points.
 No telemetry is sent to the controller and no provider-control protocol is added.
 Local pause/resume/drain/resources/stop-all actions use structured logs.
+Continuous workers record `meshcompute_worker_work_polls_total` by a bounded
+outcome label. The retry and recovery log events show the worker identity and
+the selected delay without logging response bodies.
 
 A minimal optional Prometheus configuration (no Grafana/Compose dependency):
 
@@ -1139,3 +1143,51 @@ Prometheus parsing, bounded labels, duplicate-result counter stability, logging
 redaction and restart behavior. The normal execution suite retains its full
 failure/security coverage. Use `make dev-state` afterward; restart `make dev-up`
 when finished. Phase 10 formal hardening remains deferred.
+
+## Continuous worker validation
+
+Run `mesh-worker run` from the registered Linux worker environment. It reuses
+the one-shot execution pipeline and heartbeats throughout idle polling,
+preparation, execution, cleanup and result reporting. Use a controller version
+that supports the continuous worker's single-attempt claim guard. Set
+`MESHCOMPUTE_WORKER_POLL_INTERVAL_SECONDS` (default 2) and
+`MESHCOMPUTE_WORKER_MAX_POLL_BACKOFF_SECONDS` (default 30) to tune idle polling
+and retries. The retry ceiling doubles on failure up to the configured cap.
+Each sleep is chosen uniformly between half the current ceiling and that ceiling.
+A confirmed poll or completed attempt resets the claim loop's backoff.
+
+After a lost or invalid claim response, the worker reconciles before trying to
+claim again. Its `single_attempt` flag also guards the PostgreSQL transaction
+against a delayed request committing after the comparison. Result replay is
+idempotent. If its outcome remains ambiguous, the worker waits for
+reconciliation or lease recovery before taking another job. Use separate
+registered identities for each running agent, including when testing on one host.
+
+Run the focused regressions without a database or container engine:
+
+```bash
+make test-continuous-unit
+```
+
+On Linux, start and migrate the local PostgreSQL database. Stop the normal
+controller and all other lab workers, and use an idle lab with no active
+allocations or queued jobs. Build the examples for your engine before the suite.
+
+```bash
+make dev-db-up
+make dev-migrate
+make examples-build-podman
+make test-continuous
+# For Docker, build with make examples-build-docker and select the engine:
+.venv/bin/python -m local_test.continuous --engine docker
+```
+
+The integration scenario manages its own controller and two real workers. It
+checks independent execution, subsequent and late arrivals, an idle outage,
+pause/drain/resume, contribution-based preemption, stop-all and SIGTERM cleanup.
+It sends SIGKILL to an owned child and waits for real lease expiry before checking
+the retry on the surviving worker. The suite preserves database history and
+cleans up its own child processes and crash fixture. Inspect `make dev-state`
+after the run. It stores the two test identities in the ignored
+`.meshcompute-lab/continuous-workers.json`, which the explicit lab reset
+clears along with database state.

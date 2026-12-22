@@ -37,9 +37,11 @@ def samples(body, secrets=()):
         'state': {'REGISTERING', 'HEALTHY', 'DEGRADED', 'PAUSED', 'DRAINING', 'OFFLINE',
                   'QUEUED', 'RUNNING', 'SUCCEEDED', 'FAILED', 'CANCELLED', 'TIMED_OUT', 'LOST', 'PREEMPTED'},
         'engine': {'podman', 'docker', 'none'},
-        'reason': {'worker_ineligible', 'insufficient_capacity', 'no_fitting_job', 'attempt_limit',
+        'reason': {'worker_ineligible', 'worker_busy', 'insufficient_capacity', 'no_fitting_job', 'attempt_limit',
                    'auth', 'conflict', 'server', 'invalid', 'WORKLOAD_MISSING', 'LEASE_EXPIRED'},
-        'outcome': {'requeued', 'exhausted'}, 'operation': {'recovery', 'result'},
+        'outcome': {'requeued', 'exhausted', 'claimed', 'idle', 'rejected', 'claim_unresolved',
+                    'attempt_unresolved', 'cleanup_unconfirmed'},
+        'operation': {'recovery', 'result'},
     }
     for family in text_string_to_metric_families(body):
         for sample in family.samples:

@@ -4,7 +4,7 @@ Version 1.0 · 5 October 2026 · Implementation snapshot `f77645a5bc2ea6b5e456bd
 
 ## 1. Operating scope
 
-This runbook covers the current Linux local lab: a Python FastAPI controller, PostgreSQL in Podman/Docker Compose, and explicitly invoked workers. It is designed for the existing Chromebook/Crostini and rootless Podman workflow, while preserving the repository's Docker option.
+This runbook covers the Linux local lab with a FastAPI controller, PostgreSQL in Podman or Docker Compose, and Linux worker processes.
 
 Run commands from the MeshCompute repository root. Examples use `podman-compose`; if your working setup uses the Compose plugin, use `COMPOSE='podman compose'`. Docker users can use `COMPOSE='docker compose'`, with the Docker-specific engine and image targets. Do not mix engines accidentally: their image stores can differ.
 
@@ -99,6 +99,7 @@ The token is returned only on registration; the controller stores its hash. The 
 | `CPU_LIMIT`, `MEMORY_LIMIT_MB` | Initial contribution; defaults are zero; memory is MiB |
 | `STATE_DIR` | `$XDG_STATE_HOME/meshcompute` or `~/.local/state/meshcompute` |
 | `PODMAN_SOCKET`, `DOCKER_SOCKET` | Local engine socket overrides; Docker defaults to `/var/run/docker.sock` |
+| `POLL_INTERVAL_SECONDS`, `MAX_POLL_BACKOFF_SECONDS` | `run` idle polling interval and retry cap. Defaults are 2 and 30 seconds |
 
 All suffixes use the prefix `MESHCOMPUTE_WORKER_`. Stored provider settings take precedence over initial environment contribution values after first use. To change existing settings, use `mesh-worker resources`, not just a new export. Limits above physical capacity are capped when advertised.
 
@@ -141,6 +142,7 @@ Success means job and attempt are `SUCCEEDED`, exit code is 0, output is inspect
 | `mesh-worker` | Heartbeats and reconciliation; no automatic claims or execution |
 | `mesh-worker claim` | Diagnostic reservation only; starts no container and does not renew |
 | `mesh-worker work-once` | At most one real execution; exits after result or error |
+| `mesh-worker run` | Heartbeat and continuously claim and execute one workload at a time |
 | `mesh-worker reconcile` | One reconciliation pass; reports whether active work still blocks claims |
 
 A diagnostic claim normally expires after 30 seconds and becomes `LOST`; it consumes an attempt and may requeue the job. Avoid using it as a harmless queue-inspection command.
@@ -168,7 +170,7 @@ These are independent actions, not a sequence to run blindly. Choose the action 
 | `stop-all` | Pause, reclaim live work and explicitly worker-labeled leftovers; wait for local cleanup confirmation |
 | `resume` | Permit new work if runtime health and capacity allow |
 
-Lowering CPU/memory does not currently terminate or resize an active workload. Use `stop-all` when you need immediate reclamation. It is scoped to that worker identity, not every logical identity on the host. If it fails, cleanup is unconfirmed; inspect the engine before resuming.
+In `run`, lowering CPU or memory below the active attempt's requirements preempts it. `stop-all` reclaims workloads for the selected worker identity and requires an explicit resume. If it fails, inspect the engine before resuming.
 
 For requester cancellation of a queued job:
 
@@ -231,7 +233,7 @@ Run `make check-engines` for runtime problems and `mesh-worker reconcile` for un
 
 ### Claim response was lost or invalid
 
-The assignment may have committed. Inspect jobs/attempts/allocations and reconcile before another claim. Do not blindly retry the HTTP claim or start a guessed assignment. An abandoned valid lease can expire and be recovered normally.
+The assignment may have committed. `run` backs off and reconciles before another claim. If you issued a manual claim, inspect jobs, attempts and allocations before trying again. An abandoned lease expires and is recovered normally.
 
 ### Container execution fails
 
@@ -272,6 +274,7 @@ Check the foreground controller terminal and database status with `podman-compos
 | `make test-recovery` | Lease renewal/expiry, restart, stale results and retries | Owns temporary controller; stop normal controller/agents first |
 | `make test-provider` | Local controls, offline reclaim and preemption | Owns temporary controller; needs idle migrated database |
 | `make test-reconciliation` | Orphan/missing-work reconciliation and ownership safety | Owns temporary controller; needs idle migrated database |
+| `make test-continuous` | Two workers, idle polling, controller outage, provider controls and hard-death recovery | Owns temporary controller; needs idle migrated database and built examples |
 | `make test-scheduler` | Scheduling/accounting/concurrency scenarios | Explicit destructive local reset confirmation; disposable lab only |
 
 `make test-local` is not the full suite. For the recovery/provider/reconciliation group, stop the normal controller and workers, leave PostgreSQL running, apply migrations, build required images, and inspect state before running one suite at a time:
