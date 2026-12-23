@@ -148,7 +148,7 @@ Do not build these until the core system works:
 - advanced pricing
 - production-grade multi-tenancy
 - provider GUI / multi-device client app
-- production installer/updater
+- signed automatic updates and public installer distribution
 - checkpointing implementation
 - comprehensive automated tests
 
@@ -1053,6 +1053,19 @@ Only after the end-to-end prototype works, add:
   the agent's lease, heartbeat, cleanup and reconciliation behavior.
 - Keep worker credentials out of command arguments, saved settings and local controls.
 
+### Phase 12 — Native installers and background services
+
+- Build unsigned Debian, macOS and Windows installers for development.
+- Require explicit per-user enrollment, a controller URL, engine selection
+  and contribution limits before starting the background worker.
+- Use systemd user services, macOS LaunchAgents and user-scoped Windows
+  Task Scheduler jobs. Keep desktop guests under the provider's own account.
+- Store bearer credentials with OS facilities. Keep tokens out of service
+  definitions, settings, logs, command arguments and local control requests.
+- Reuse the Phase 11 agent and its shutdown path for manual and login startup.
+- Support stop, restart, manual upgrade, local controls and uninstall. Preserve
+  participation and contribution settings across upgrades.
+
 ### Later product phase — Provider web dashboard
 
 After the compute MVP is stable, build the provider-facing device fleet experience as a web application first. A native desktop client is optional later and should only be added if the web experience cannot satisfy important local-only workflows.
@@ -1070,7 +1083,7 @@ Build:
 - per-device runtime/engine capability display
 - secure remote control requests with local worker authority preserved
 
-### Later product phase — Installer and updater
+### Later product phase — Production distribution and updater
 
 Package the worker for normal users:
 
@@ -1290,7 +1303,7 @@ Platform packaging may eventually include:
 - Windows installer/service
 - macOS package/launch service
 
-The installer, updater, account-linking flow, and polished provider web dashboard are post-MVP product work.
+Public distribution, signed updates, account linking and the provider web dashboard remain later product work.
 
 ### Marketplace
 

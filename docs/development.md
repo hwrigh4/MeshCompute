@@ -1,6 +1,8 @@
 # Local functional lab and worker development
 
 For macOS and Windows, start with [Phase 11 worker hosts](#phase-11-worker-hosts).
+The [Phase 12 guide](installers.md) covers building native packages and testing
+the installed background service.
 
 This Linux development lab uses real APIs, authentication, PostgreSQL transactions,
 and the allocation ledger. Phase 4.5 scheduler fixtures simulate worker hardware;

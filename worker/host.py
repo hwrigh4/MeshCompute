@@ -56,7 +56,8 @@ def source_archive(root: Path) -> bytes:
 
 def require_wsl2(name, env):
     result = subprocess.run(['wsl.exe', '--list', '--verbose'], env=env, stdin=subprocess.DEVNULL,
-                            capture_output=True, timeout=20)
+                            capture_output=True, timeout=20,
+                            creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == 'win32' else 0)
     # wsl.exe commonly emits UTF-16LE on a pipe. Headers and state are localized.
     encoding = 'utf-16-le' if b'\0' in result.stdout else 'utf-8-sig'
     listing = result.stdout.decode(encoding, errors='replace').lstrip('\ufeff')
@@ -94,7 +95,7 @@ def request(platform, action, argv):
     return data
 
 
-def supervise(command, env, payload):
+def supervise(command, env, payload, *, stop_requested=None):
     # Keep the transport alive on Ctrl-C. The Linux agent owns cleanup and
     # reporting, and also observes EOF if this host process disappears.
     stopping = False
@@ -108,13 +109,20 @@ def supervise(command, env, payload):
         signals.append(signal.SIGBREAK)
     previous = {sig: signal.signal(sig, stop) for sig in signals}
     try:
+        flags = 0
+        streams = {}
+        if sys.platform == 'win32':
+            flags = subprocess.CREATE_NEW_PROCESS_GROUP
+            if sys.__stderr__ is None:  # pythonw.exe service has no console handles.
+                flags |= subprocess.CREATE_NO_WINDOW
+                streams = {'stdout': sys.stdout, 'stderr': sys.stderr}
         with subprocess.Popen(command, env=env, stdin=subprocess.PIPE,
                               start_new_session=sys.platform != 'win32',
-                              creationflags=subprocess.CREATE_NEW_PROCESS_GROUP if sys.platform == 'win32' else 0) as child:
+                              creationflags=flags, **streams) as child:
             try:
                 child.stdin.write(payload)
                 child.stdin.flush()
-                while not stopping:
+                while not stopping and not (stop_requested and stop_requested()):
                     try:
                         return child.wait(timeout=.5)
                     except subprocess.TimeoutExpired:
@@ -137,16 +145,22 @@ def supervise(command, env, payload):
             signal.signal(sig, handler)
 
 
-def launch(platform, action, argv):
+def transport_env():
     # Do not expose tokens through the transport's environment or WSLENV.
-    env = {k: v for k, v in os.environ.items() if not k.upper().startswith('MESHCOMPUTE_') and k != 'WSLENV'}
+    return {k: v for k, v in os.environ.items() if not k.upper().startswith('MESHCOMPUTE_') and k != 'WSLENV'}
+
+
+def launch(platform, action, argv, *, archive=None, stop_requested=None):
+    env = transport_env()
     try:
         if action == 'setup':
-            archive = source_archive(Path.cwd())
+            if archive is None:
+                archive = source_archive(Path.cwd())
             command = guest_command(platform, SETUP, env)
             return subprocess.run(command, env=env, input=archive, timeout=300).returncode
         command = guest_command(platform, START, env)
-        return supervise(command, env, request(platform, action, argv))
+        data = request(platform, action, argv)
+        return supervise(command, env, data, stop_requested=stop_requested)
     except (OSError, subprocess.TimeoutExpired):
         tool = 'podman machine list' if platform == 'darwin' else 'wsl.exe --list --verbose'
         raise SystemExit(f'Could not reach the Linux guest. Check {tool} and run mesh-worker doctor.') from None

@@ -122,7 +122,7 @@ test-reconciliation:
 test-observability:
 	$(PYTHON) -m local_test.observability
 
-.PHONY: test-continuous test-continuous-unit test-host-unit
+.PHONY: test-continuous test-continuous-unit test-host-unit test-service-unit installer-linux installer-macos installer-windows installer-portable
 test-continuous:
 	$(PYTHON) -m local_test.continuous
 
@@ -131,3 +131,9 @@ test-continuous-unit:
 
 test-host-unit:
 	$(PYTHON) -m unittest local_test.test_host
+
+test-service-unit:
+	$(PYTHON) -m unittest local_test.test_service
+
+installer-linux installer-macos installer-windows installer-portable:
+	$(PYTHON) installers/build.py $(patsubst installer-%,%,$@)

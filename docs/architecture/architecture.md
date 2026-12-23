@@ -32,6 +32,7 @@ flowchart TD
 | Claim scheduler | Select oldest fitting queued job; reserve resources atomically | `controller/scheduler/claims.py` |
 | PostgreSQL | Durable job/attempt state, worker identities, reservation ledger, lease deadlines | `controller/models/` |
 | Host CLI | Select the Linux environment, pass command settings and supervise the guest | `worker/main.py`, `worker/host.py`, `worker/guest.py` |
+| Background service | Enroll a provider, store the credential, supervise login startup and route local controls | `worker/service/`, `installers/` |
 | Worker agent | Reconcile, heartbeat, claim, renew, execute and report | `worker/agent/` |
 | Container executor | Engine selection, image acquisition, isolation policy, output and cleanup | `worker/executors/` |
 | Provider controls | Local participation settings and stop-all, independent of controller availability | `worker/preemption/control.py` |
@@ -57,6 +58,22 @@ Controls work without a controller connection while the guest is reachable.
 The agent reports Linux-visible resources and CPU architecture. VM sizing
 and other activity on the desktop can affect the resources available to it.
 See [worker host setup](../development.md#phase-11-worker-hosts).
+
+### Background services
+
+Each provider can enroll one service per OS user. The package supplies a
+launcher. Enrollment creates a private copy, a configuration without the token
+and an OS-managed login entry. The login manager runs the launcher under the
+provider's identity so it can reach the same rootless socket or desktop guest.
+The launcher retrieves the credential only for the running agent. Native Linux
+uses a dedicated virtual environment and the same private stdin protocol as the
+desktop guests. Every platform shares the existing claim and lease lifecycle.
+
+Stopping disables login startup. The supervisor signals the agent to finish
+local cleanup and waits for its process lock to be released. Provider commands
+remain available separately. Local uninstall removes the service credential
+and leaves the controller's worker history intact. See the
+[installer guide](../installers.md) for storage, service and platform details.
 
 ## 3. Ownership and resource accounting
 

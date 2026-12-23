@@ -10,6 +10,7 @@ is the product and architecture source of truth.
 - [Operations runbook](docs/architecture/operations.md): setup, commands, troubleshooting and validation.
 - [API reference](docs/api.md): controller endpoints, authentication, schemas, leases, and reconciliation.
 - [Worker setup for Linux, macOS and Windows](docs/development.md#phase-11-worker-hosts) covers guest selection, registration and provider controls.
+- [Native installers and background services](docs/installers.md) covers enrollment, login startup, credentials, upgrades and removal.
 - [Continuous integration](docs/development.md#phase-10-linux-ci) runs Linux integration tests and desktop launcher checks on every push and pull request.
 - [PDF downloads](docs/architecture/README.md#read-more).
 
@@ -101,6 +102,12 @@ the Linux integration scenario and its PostgreSQL and engine prerequisites.
 | macOS | A running Podman Machine selected by `MESHCOMPUTE_WORKER_PODMAN_MACHINE` | Podman |
 | Windows | A WSL2 distribution selected by `MESHCOMPUTE_WORKER_WSL_DISTRO` | Podman or Docker inside Linux |
 
+For a background worker, use the [Phase 12 installer guide](docs/installers.md).
+The Debian package, macOS package and Windows installer add `mesh-service`.
+Running `mesh-service install` as the provider explicitly enrolls the worker
+and enables login startup. The packages are unsigned development builds.
+The foreground workflow below remains available.
+
 On macOS and Windows run `mesh-worker setup` from the checkout to install the
 agent in your selected guest. Run `mesh-worker doctor` on any platform to check
 the Linux engine API before enrolling. The [desktop instructions](docs/development.md#phase-11-worker-hosts)
@@ -114,8 +121,8 @@ fleet because scheduling currently checks runtime and capacity only.
 
 ## Register and start a Linux worker
 
-The agent uses an existing identity; it does not register automatically or save
-credentials locally. This example captures the registration response in memory
+The foreground agent uses an existing identity. Background enrollment and
+OS credential storage belong to `mesh-service`. This example captures the registration response in memory
 without printing the token or putting it in shell history (requires `curl` and
 the activated Python environment). Do not enable shell tracing (`set -x`).
 
