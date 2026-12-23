@@ -4,17 +4,20 @@ import logging
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from sqlalchemy import delete, select
 from sqlalchemy.dialects.postgresql import insert
 
-from common.auth.tokens import issue_token
+from common.auth.tokens import issue_token, token_digest
 from common.logging import event
 from common.schemas.providers import (
-    DeviceView, EnrollmentGrant, Login, PendingEnrollment, ProviderCredentials, ProviderView,
+    DeviceView, EnrollmentGrant, Login, PasswordChange, PendingEnrollment, ProviderCredentials, ProviderView,
 )
 from common.schemas.states import WorkerState
-from controller.api.auth import DatabaseSession, provider_session, unauthorized
+from controller.api.auth import (
+    PROVIDER_PATH, SESSION_COOKIE, DatabaseSession, SessionKey, active_session,
+    provider_session, require_dashboard, unauthorized,
+)
 from controller.api.jobs import JobRoute
 from controller.models.provider import DeviceEnrollment, Provider, ProviderSession
 from controller.models.worker import Worker
@@ -33,7 +36,7 @@ def no_store(response: Response):
 
 
 # The shared validation route omits rejected request values from 422 responses.
-router = APIRouter(prefix="/v1/providers", tags=["providers"], route_class=JobRoute,
+router = APIRouter(prefix=PROVIDER_PATH, tags=["providers"], route_class=JobRoute,
                    dependencies=[Depends(no_store)])
 
 
@@ -52,7 +55,10 @@ def register(payload: ProviderCredentials, session: DatabaseSession):
 
 @router.post("/login", response_model=Login)
 def login(payload: ProviderCredentials, session: DatabaseSession):
-    provider = session.scalar(select(Provider).where(Provider.username == payload.username))
+    # Serialize session issuance with password rotation. A login that checked
+    # the old password must not create a session after rotation commits.
+    provider = session.scalar(select(Provider).where(Provider.username == payload.username)
+                              .with_for_update(read=True))
     if not verify_password(payload.password, provider.password_hash if provider else None):
         raise unauthorized("provider")
     now = controller_now(session)
@@ -65,15 +71,60 @@ def login(payload: ProviderCredentials, session: DatabaseSession):
     return Login(token=token, expires_at=now + SESSION_TTL)
 
 
+@router.post("/browser-session", status_code=204, dependencies=[Depends(require_dashboard)])
+def browser_session(payload: ProviderCredentials, session: DatabaseSession, request: Request, response: Response):
+    issued = login(payload, session)
+    response.set_cookie(
+        SESSION_COOKIE, issued.token, max_age=int(SESSION_TTL.total_seconds()), path=PROVIDER_PATH,
+        httponly=True, secure=request.url.scheme == "https", samesite="strict",
+    )
+
+
 @router.get("/me", response_model=ProviderView)
 def me(login: LoginSession, session: DatabaseSession):
     return session.get(Provider, login.provider_id)
 
 
+@router.get("/browser-session", response_model=ProviderView | None, dependencies=[Depends(require_dashboard)])
+def current_browser_session(request: Request, session: DatabaseSession):
+    token = request.cookies.get(SESSION_COOKIE)
+    login = active_session(session, token_digest(token)) if token else None
+    return me(login, session) if login else None
+
+
+def clear_browser_cookie(request: Request, response: Response):
+    if "authorization" not in request.headers:
+        response.delete_cookie(SESSION_COOKIE, path=PROVIDER_PATH, httponly=True,
+                               secure=request.url.scheme == "https", samesite="strict")
+
+
 @router.post("/logout", status_code=204)
-def logout(login: LoginSession, session: DatabaseSession):
+def logout(login: LoginSession, session: DatabaseSession, request: Request, response: Response):
     session.delete(login)
     session.commit()
+    clear_browser_cookie(request, response)
+
+
+@router.post("/password", status_code=204)
+def change_password(payload: PasswordChange, key: SessionKey, session: DatabaseSession,
+                    request: Request, response: Response):
+    # Lock the account before any session rows, including when two sessions
+    # rotate together. FOR NO KEY UPDATE permits concurrent FK checks on grants.
+    provider = session.scalar(select(Provider).join(ProviderSession)
+                              .where(ProviderSession.token_hash == key)
+                              .with_for_update(of=Provider, key_share=True))
+    if provider is None:
+        raise unauthorized("provider")
+    provider_session(request, key, session)
+    if not verify_password(payload.current_password, provider.password_hash):
+        raise HTTPException(403, "Incorrect current password")
+    if payload.current_password == payload.new_password:
+        raise HTTPException(422, "Choose a different password")
+    provider.password_hash = hash_password(payload.new_password)
+    session.execute(delete(ProviderSession).where(ProviderSession.provider_id == provider.id))
+    session.commit()
+    clear_browser_cookie(request, response)
+    event(logger, "provider.password_changed")
 
 
 @router.post("/enrollments", status_code=201, response_model=EnrollmentGrant)

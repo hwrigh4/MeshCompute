@@ -1,20 +1,29 @@
 from datetime import datetime
+from typing import Annotated
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator
 
 from common.schemas.workers import WorkerStatus
 
+Password = Annotated[SecretStr, Field(min_length=15, max_length=256)]
+
 
 class ProviderCredentials(BaseModel):
     model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
     username: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.-]{2,63}$")
-    password: SecretStr = Field(min_length=15, max_length=256)
+    password: Password
 
     @field_validator("username")
     @classmethod
     def normalize(cls, name: str) -> str:
         return name.lower()
+
+
+class PasswordChange(BaseModel):
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+    current_password: Password
+    new_password: Password
 
 
 class ProviderView(BaseModel):

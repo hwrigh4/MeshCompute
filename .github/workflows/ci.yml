@@ -134,6 +134,12 @@ jobs:
       - name: Provider accounts, enrollment and live credential revocation
         run: MESHCOMPUTE_LAB_URL=http://127.0.0.1:8006 make test-accounts-live
 
+      - name: Provider dashboard in Chrome
+        if: matrix.engine == 'docker'
+        run: |
+          .venv/bin/python -m pip install "playwright>=1.50,<2"
+          make test-dashboard
+
       - name: Podman CLI and resource limits
         if: matrix.engine == 'podman'
         run: make examples-run-podman check-container-limits

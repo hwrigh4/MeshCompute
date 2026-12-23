@@ -1083,20 +1083,22 @@ Only after the end-to-end prototype works, add:
 - Keep local stop-all and other local controls available after logout, loss
   of connectivity or device revocation. The controller never needs host access.
 
-### Later product phase — Provider web dashboard
+### Phase 14 — Provider web dashboard
 
-After the compute MVP is stable, build the provider-facing device fleet experience as a web application first. A native desktop client is optional later and should only be added if the web experience cannot satisfy important local-only workflows.
+- Serve the browser application from the controller. Use the Phase 13 account,
+  session and ownership model. Keep bearer authentication available to the CLI.
+- Show the signed-in provider's inventory, effective health, last heartbeat,
+  version, architecture, executor capabilities and resource accounting.
+- Poll for live host utilization and capacity. Keep recent samples in the
+  active tab and distinguish stale data from fresh readings.
+- Support one-use enrollment grants, cancellation, permanent device revocation
+  and password changes that invalidate provider sessions.
+- The browser communicates only with the controller. Local provider controls
+  remain authoritative and available independently of dashboard access.
 
-Build the web experience on the Phase 13 provider identity and device APIs.
-
-Build:
-
-- multi-device inventory display
-- online/offline/effective health display
-- resource contribution controls
-- pause/resume/drain/reclaim actions
-- per-device runtime/engine capability display
-- secure remote control requests with local worker authority preserved
+Future remote contribution changes and pause, resume, drain and reclaim
+requests require an authenticated worker-side protocol that preserves local
+authority. A native desktop client remains optional.
 
 ### Later product phase — Production distribution and updater
 
@@ -1288,7 +1290,7 @@ A provider physically using a machine must always be able to reclaim it even if:
 - the network is unavailable
 - account authentication is broken
 
-The provider account model preserves local controls. Future browser sessions
+The provider account model preserves local controls. Browser sessions
 communicate only with the controller. Browsers must never connect directly
 to provider devices.
 
@@ -1318,7 +1320,7 @@ Platform packaging may eventually include:
 - Windows installer/service
 - macOS package/launch service
 
-Public distribution, signed updates and the provider web dashboard remain later product work.
+Public distribution and signed updates remain later product work.
 
 ### Marketplace
 

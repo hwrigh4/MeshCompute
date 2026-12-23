@@ -1,0 +1,185 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>MeshCompute · Provider console</title>
+  <link rel="icon" href="/dashboard/assets/mark.svg">
+  <link rel="stylesheet" href="/dashboard/assets/console.css">
+  <script type="module" src="/dashboard/assets/console.js"></script>
+</head>
+<body>
+  <svg xmlns="http://www.w3.org/2000/svg" width="0" height="0" class="sprite" aria-hidden="true">
+    <symbol id="overview" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></symbol>
+    <symbol id="monitor" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M12 17v4m-4 0h8"/></symbol>
+    <symbol id="key" viewBox="0 0 24 24"><path d="M13 14a6 6 0 1 0-3-3l-8 8v3h4v-3h3v-2z"/><circle cx="16" cy="8" r="1"/></symbol>
+    <symbol id="exit" viewBox="0 0 24 24"><path d="M10 4H5q-2 0-2 2v12q0 2 2 2h5m5-13 5 5-5 5m5-5H9"/></symbol>
+    <symbol id="plus" viewBox="0 0 24 24"><path d="M12 4v16M4 12h16"/></symbol>
+    <symbol id="close" viewBox="0 0 24 24"><path d="m5 5 14 14M5 19 19 5"/></symbol>
+    <symbol id="refresh" viewBox="0 0 24 24"><path d="M21 10a9 9 0 0 0-15-5L3 8V3m0 5h5M3 14a9 9 0 0 0 15 5l3-3v5m0-5h-5"/></symbol>
+    <symbol id="eye" viewBox="0 0 24 24"><path d="M2 12Q12-5 22 12 12 29 2 12Z"/><circle cx="12" cy="12" r="3"/></symbol>
+    <symbol id="server" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="7" rx="2"/><rect x="2" y="14" width="20" height="7" rx="2"/><path d="M6 6.5h1m-1 11h1"/></symbol>
+    <symbol id="cpu" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="2"/><path d="M9 9h6v6H9zM9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3M19 9h3m-3 6h3"/></symbol>
+    <symbol id="ram" viewBox="0 0 24 24"><path d="M2 6h20v11H2zM6 10v3m4-3v3m4-3v3m4-3v3M6 17v2m4-2v2m4-2v2m4-2v2"/></symbol>
+    <symbol id="arrow" viewBox="0 0 24 24"><path d="M4 12h16m-6-6 6 6-6 6"/></symbol>
+    <symbol id="right" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
+    <symbol id="search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="7"/><path d="m16 16 5 5"/></symbol>
+    <symbol id="copy" viewBox="0 0 24 24"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M15 5V4a1 1 0 0 0-1-1H5q-2 0-2 2v9a1 1 0 0 0 1 1h1"/></symbol>
+  </svg>
+
+  <div id="welcome" hidden>
+    <div class="auth">
+      <div class="brand"><img src="/dashboard/assets/mark.svg" alt="">MeshCompute</div>
+      <main>
+        <p class="eyebrow">Provider console</p>
+        <h1 id="auth-title">Sign in</h1>
+        <p id="auth-lead">Monitor your devices and manage access.</p>
+        <form id="login" method="post">
+          <label for="username">Username</label>
+          <input id="username" autocomplete="username" autocapitalize="none" spellcheck="false" required
+                 maxlength="64" pattern="[A-Za-z0-9][A-Za-z0-9_.\-]{2,63}" placeholder="Enter your username">
+          <small id="name-hint" hidden>Use 3–64 letters, numbers, dots, hyphens or underscores. Start with a letter or number.</small>
+          <label for="password">Password</label>
+          <div class="field">
+            <input id="password" type="password" autocomplete="current-password" required placeholder="Enter your password">
+            <button type="button" id="reveal" class="bare" aria-label="Show password" aria-pressed="false"><svg><use href="#eye"/></svg></button>
+          </div>
+          <small id="password-hint" hidden>Use 15–256 characters.</small>
+          <div id="repeat" hidden>
+            <label for="confirmation">Confirm password</label>
+            <input id="confirmation" type="password" autocomplete="new-password">
+          </div>
+          <p class="error" id="auth-error" role="alert"></p>
+          <button type="submit" class="primary" id="submit"><span>Sign in</span><svg><use href="#arrow"/></svg></button>
+        </form>
+        <p class="switch"><span>New to MeshCompute?</span> <button class="link" id="mode">Create account</button></p>
+      </main>
+    </div>
+    <div class="art" aria-hidden="true"><img src="/dashboard/assets/network.svg" alt=""></div>
+  </div>
+
+  <div id="console" hidden>
+    <header>
+      <div class="wrap">
+        <a class="brand" href="#overview"><img src="/dashboard/assets/mark.svg" alt="">MeshCompute</a>
+        <nav aria-label="Provider console">
+          <a href="#overview"><svg><use href="#overview"/></svg>Overview</a>
+          <a href="#devices"><svg><use href="#monitor"/></svg>Devices</a>
+          <a href="#credentials"><svg><use href="#key"/></svg>Credentials</a>
+        </nav>
+        <div class="account">
+          <span id="avatar"></span><span id="user"></span>
+          <button id="logout" class="bare" aria-label="Sign out" title="Sign out"><svg><use href="#exit"/></svg></button>
+        </div>
+      </div>
+    </header>
+    <main class="wrap">
+      <div class="title-row">
+        <h1 id="title">Fleet overview</h1>
+        <div class="actions">
+          <span id="sync">Connecting</span>
+          <button id="update" aria-label="Refresh" title="Refresh"><svg><use href="#refresh"/></svg></button>
+          <button id="enroll" class="primary"><svg><use href="#plus"/></svg>Enroll device</button>
+        </div>
+      </div>
+      <p id="outage" class="error" role="alert"></p>
+      <div id="summary">
+        <section class="stats" aria-label="Fleet capacity">
+          <article class="card">
+            <h2><svg><use href="#monitor"/></svg>Healthy devices</h2>
+            <div class="amount" id="health">—</div>
+            <div id="breakdown"></div>
+          </article>
+          <article class="card">
+            <h2><svg><use href="#cpu"/></svg>Available CPU</h2>
+            <div class="amount" id="cores">—</div>
+            <progress id="cpu-bar" aria-label="Available share of contributed CPU" value="0"></progress>
+          </article>
+          <article class="card">
+            <h2><svg><use href="#ram"/></svg>Available memory</h2>
+            <div class="amount" id="memory">—</div>
+            <progress id="ram-bar" aria-label="Available share of contributed memory" value="0"></progress>
+          </article>
+        </section>
+        <section class="card chart">
+          <div class="heading">
+            <h2>Host utilization</h2>
+            <div class="legend"><span>CPU <b id="cpu-usage">—</b></span><span>Memory <b id="ram-usage">—</b></span></div>
+            <div class="range" role="group" aria-label="Time range">
+              <button aria-pressed="true" value="1">1m</button><button aria-pressed="false" value="5">5m</button><button aria-pressed="false" value="15">15m</button>
+            </div>
+          </div>
+          <div class="plot">
+            <canvas aria-label="Recent average CPU and memory use across hosts with fresh telemetry"></canvas>
+            <p id="chart-note">Waiting for fresh telemetry</p>
+          </div>
+          <small id="sample"></small>
+        </section>
+      </div>
+      <section id="inventory" class="card">
+        <div class="heading">
+          <h2>Device inventory <span id="count"></span></h2>
+          <a href="#devices" id="all">View all <svg><use href="#arrow"/></svg></a>
+          <div id="filters" hidden>
+            <div class="field"><svg><use href="#search"/></svg><input type="search" id="query" placeholder="Search devices" aria-label="Search devices"></div>
+            <select id="status" aria-label="Filter by state">
+              <option value="">All states</option><option>Healthy</option><option>Registering</option>
+              <option>Degraded</option><option>Paused</option><option>Draining</option>
+              <option>Offline</option><option>Revoked</option>
+            </select>
+          </div>
+        </div>
+        <div class="table">
+          <table aria-label="Devices">
+            <thead><tr><th>Device</th><th>State</th><th>CPU usage</th><th>Memory usage</th><th>Engine</th><th>Last seen</th><th></th></tr></thead>
+            <tbody id="devices-list"></tbody>
+          </table>
+        </div>
+        <div class="empty" id="no-devices" hidden></div>
+      </section>
+      <div id="access" hidden>
+        <section class="card">
+          <div class="heading"><h2>Pending enrollments</h2></div>
+          <p>Each token works once and expires after ten minutes. Only the ID remains visible here.</p>
+          <div id="grants"></div>
+        </section>
+        <section class="card">
+          <div class="heading"><h2>Device credentials</h2></div>
+          <p>Revoking a credential permanently blocks that worker from accessing the controller.</p>
+          <div id="keys"></div>
+        </section>
+        <section class="card">
+          <div class="credential">
+            <div><h2>Account password</h2><small>Changing your password signs you out of every provider session.</small></div>
+            <button id="password-change">Change password</button>
+          </div>
+        </section>
+      </div>
+    </main>
+  </div>
+  <dialog aria-labelledby="dialog-title">
+    <div class="heading">
+      <h2 id="dialog-title"></h2>
+      <button id="dismiss" aria-label="Close" class="bare"><svg><use href="#close"/></svg></button>
+    </div>
+    <div id="content"></div>
+    <p id="dialog-error" role="alert" class="error"></p>
+    <div class="buttons"></div>
+  </dialog>
+  <template id="password-fields">
+    <form id="password-form" method="post">
+      <p>This signs you out everywhere. Enrolled devices and unused enrollment tokens stay active.</p>
+      <input type="hidden" autocomplete="username">
+      <label for="current">Current password</label>
+      <input id="current" type="password" autocomplete="current-password" required>
+      <label for="new">New password</label>
+      <input id="new" type="password" autocomplete="new-password" required>
+      <small>Use 15–256 characters.</small>
+      <label for="confirm">Confirm new password</label>
+      <input id="confirm" type="password" autocomplete="new-password" required>
+    </form>
+  </template>
+  <div id="notice" role="status"></div>
+  <noscript>Enable JavaScript to use the MeshCompute provider console.</noscript>
+</body>
+</html>

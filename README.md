@@ -11,7 +11,7 @@ is the product and architecture source of truth.
 - [API reference](docs/api.md): controller endpoints, authentication, schemas, leases, and reconciliation.
 - [Worker setup for Linux, macOS and Windows](docs/development.md#phase-11-worker-hosts) covers guest selection, registration and provider controls.
 - [Native installers and background services](docs/installers.md) covers enrollment, login startup, credentials, upgrades and removal.
-- [Provider accounts and devices](docs/providers.md) covers private inventory, linking existing workers and revoking credentials.
+- [Provider dashboard](docs/providers.md#provider-dashboard) covers login, live resource monitoring, enrollment and credential management.
 - [Continuous integration](docs/development.md#phase-10-linux-ci) runs Linux integration tests and desktop launcher checks on every push and pull request.
 - [PDF downloads](docs/architecture/README.md#read-more).
 
@@ -61,6 +61,19 @@ Keep this controller on a trusted network. Provider accounts protect device
 ownership. Job submission, job and attempt inspection, cancellation and metrics
 remain open to clients that can reach the controller. Use HTTPS beyond loopback.
 
+## Provider dashboard
+
+Open [the dashboard](http://127.0.0.1:8000/) on the running controller. Create
+an account or sign in with an existing provider username and password. Choose
+**Enroll device** to generate a one-time token for the
+[native launcher](docs/installers.md#install-and-enroll).
+
+Phase 14 adds a live fleet overview, searchable inventory and individual device
+details. **Credentials** lets you cancel enrollment tokens, revoke worker
+credentials and change your password. Local resource controls stay on the
+device. The controller serves all assets. No frontend build or new database
+migration is required after Phase 13.
+
 ## Smoke check
 
 ```bash
@@ -74,7 +87,7 @@ python -I dist/mesh-service.pyz provider devices --controller-url http://127.0.0
   503 when unavailable. It checks connectivity, not migration status.
 - Choose a unique username and a password of 15–256 characters. Register once.
   An empty device list is expected for a new account. Follow the
-  [Phase 13 guide](docs/providers.md) to enroll your first worker.
+  [provider guide](docs/providers.md) to enroll your first worker.
 - `/docs` provides the OpenAPI interface.
 
 To check migration/model consistency, run `alembic check`. To stop the local

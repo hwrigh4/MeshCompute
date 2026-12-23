@@ -25,3 +25,6 @@ mesh-worker = "worker.main:main"
 
 [tool.setuptools.packages.find]
 include = ["controller*", "common*", "worker*", "cli*", "local_test*"]
+
+[tool.setuptools.package-data]
+controller = ["dashboard.html", "dashboard/*.css", "dashboard/*.js", "dashboard/*.svg"]

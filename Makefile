@@ -135,12 +135,15 @@ test-host-unit:
 test-service-unit:
 	$(PYTHON) -m unittest local_test.test_service
 
-.PHONY: test-accounts test-accounts-live
+.PHONY: test-accounts test-accounts-live test-dashboard
 test-accounts:
 	$(PYTHON) -m local_test.accounts
 
 test-accounts-live:
 	$(PYTHON) -m local_test.accounts --live
+
+test-dashboard:
+	$(PYTHON) -m local_test.accounts --browser
 
 installer-linux installer-macos installer-windows installer-portable:
 	$(PYTHON) installers/build.py $(patsubst installer-%,%,$@)

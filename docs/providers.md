@@ -1,6 +1,6 @@
 # Provider accounts and device ownership
 
-Phase 13 gives each provider a private inventory of worker identities. An
+Each provider has a private inventory of worker identities. An
 enrolled device is one worker UUID. A name, machine, guest or IP address can
 be shared by several identities. Revoking a device disables that UUID.
 
@@ -19,6 +19,54 @@ Use the [native launcher](installers.md) built from the current source, or run
 `& "$env:LOCALAPPDATA\Programs\MeshCompute\mesh-service.cmd"` in PowerShell.
 Update older installations and run `mesh-service upgrade` to refresh their
 private worker runtime.
+
+## Provider dashboard
+
+Start the [local controller](../README.md#run-locally) and open
+[MeshCompute](http://127.0.0.1:8000/) or `/dashboard` in a modern browser.
+Use HTTPS on a trusted network outside localhost. If you use a reverse
+proxy, preserve the original Host and scheme and trust forwarded headers
+only from that proxy. Serve the UI and API on the same origin.
+
+Choose **Create account** or sign in with the credentials you use for
+`mesh-service provider`. A session lasts up to 12 hours. Use the sign-out
+button next to your username to end it. Tabs on the same origin share the
+cookie. If you change accounts in another tab, reload the old tab.
+
+### Monitor the fleet
+
+- **Overview** shows up to five devices and summarizes the full inventory.
+  CPU and memory show the available share of the contribution from healthy
+  devices. A worker already executing its one allowed job can have spare
+  capacity. The scheduler also checks runtime compatibility.
+- **Host utilization** samples every five seconds while the tab is visible.
+  The chart averages the CPU usage and used-memory percentages of devices
+  with fresh telemetry, including paused hosts. On macOS and Windows this
+  describes the Linux guest. The time selector shows up to 15 minutes of
+  samples collected in this tab. Reloading clears the history.
+- **Devices** lets you search by name, ID, architecture or engine and filter
+  by effective state. Open a row to see the full worker ID, last heartbeat,
+  agent version, runtime and physical, contributed, reserved and allocatable
+  resources. A dash in the usage columns means no fresh reading.
+- During a controller outage, the console labels the last successful update
+  and backs off to one retry per minute. Use **Refresh** to check sooner.
+  Pause, resume, drain, limits and stop-all remain [local commands](installers.md#operate-and-remove).
+
+### Manage credentials
+
+1. Choose **Enroll device** and **Create token**. Copy the token before
+   closing the dialog. Within ten minutes, paste it at the hidden prompt
+   during [installation](installers.md#install-and-enroll) or
+   [linking](#link-a-pre-existing-worker). Only the device stores its worker
+   credential. You can close the dialog after copying.
+2. Open **Credentials** to check pending token IDs and expiry times or cancel
+   an unused token. If the response is lost, check the inventory and pending
+   list before issuing another token. The secret cannot be retrieved again.
+3. To retire a device, verify its UUID before choosing **Revoke** and confirming.
+   Read [revocation behavior](#revoke-a-worker) first. Revocation is permanent.
+4. **Change password** requires the current password and ends all provider
+   sessions, including API sessions. Devices and unused enrollment tokens
+   remain valid. Review them separately if you suspect unauthorized access.
 
 ## Create an account
 

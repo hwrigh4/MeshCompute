@@ -40,9 +40,9 @@ The response is Prometheus text format, not JSON.
 
 ## Provider accounts and enrollment
 
-Base path `/v1/providers`. Send the provider session in
-`Authorization: Bearer <session-token>` for all routes except register and
-login. A worker credential or enrollment token cannot authorize these requests.
+Base path `/v1/providers`. API clients register and log in, then send
+`Authorization: Bearer <session-token>` on authenticated requests.
+A worker credential or enrollment token cannot authorize these requests.
 Successful responses use `Cache-Control: no-store`. Keep credentials out of
 URLs and logs. See [provider setup](providers.md) for command examples.
 
@@ -50,8 +50,11 @@ URLs and logs. See [provider setup](providers.md) for command examples.
 | --- | --- |
 | `POST /register` | JSON `username` and `password`. Returns 201 with `id`, normalized `username` and `created_at`. Duplicate names return 409. |
 | `POST /login` | Same fields. Returns 200 with `token` and `expires_at` for a 12-hour session. Invalid credentials return 401. |
+| `POST /browser-session` | Same fields and lifetime as login. Returns 204 and sets an HTTP-only session cookie. |
+| `GET /browser-session` | Returns the account for the current dashboard cookie or JSON `null` when signed out. |
 | `GET /me` | Returns the current account's public fields. |
 | `POST /logout` | Invalidate this session and return 204. |
+| `POST /password` | Requires a session and JSON `current_password` and `new_password`. A successful change ends all sessions and returns 204. Wrong current password returns 403. Invalid or unchanged password returns 422. |
 | `POST /enrollments` | No body. Returns 201 with `id`, `token` and `expires_at`. Tokens work once, for 10 minutes. |
 | `GET /enrollments` | Pending, unexpired IDs and expiry times. Token values are never repeated. |
 | `DELETE /enrollments/{id}` | Cancel an unused grant and return 204. Missing or foreign grants return 404. |
@@ -64,6 +67,22 @@ Passwords are 15–256 characters. Validation errors return 422. A busy password
 hasher returns 429. Device reads and revocation return 404 for missing or
 foreign IDs. Both lists support `limit` (1–1000, default 100) and nonnegative
 `offset` (default 0).
+
+### Dashboard requests
+
+`GET /` and `GET /dashboard` serve the same console. It uses
+`X-MeshCompute-Dashboard: 1` on same-origin fetches. Browser-session
+requests and requests using the cookie require HTTPS or HTTP on
+`127.0.0.1`, `localhost` or `[::1]`. Writes must include a matching
+`Origin`. A conflicting origin or fetch site is rejected with 403.
+
+The `meshcompute_provider` cookie is scoped to `/v1/providers`, HTTP-only,
+SameSite Strict and Secure on HTTPS. After reading `GET /browser-session`,
+the console includes the returned account ID in `X-MeshCompute-Provider`
+on authenticated calls. A missing or mismatched ID returns 401 so a stale
+tab cannot act on a different account. Explicit Authorization takes
+precedence over a cookie. Logout and password changes clear the caller's
+cookie when using browser authentication.
 
 ### POST /v1/workers/enroll
 

@@ -2,7 +2,7 @@ import secrets
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import Depends, HTTPException
+from fastapi import Depends, HTTPException, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -16,19 +16,54 @@ from controller.services.lease_policy import controller_now
 bearer = HTTPBearer(auto_error=False)
 Bearer = Annotated[HTTPAuthorizationCredentials | None, Depends(bearer)]
 DatabaseSession = Annotated[Session, Depends(get_session)]
+SESSION_COOKIE = "meshcompute_provider"
+PROVIDER_PATH = "/v1/providers"
 
 
 def unauthorized(kind: str) -> HTTPException:
     return HTTPException(401, f"Invalid {kind} credentials", headers={"WWW-Authenticate": "Bearer"})
 
 
-def provider_session(credentials: Bearer, session: DatabaseSession) -> ProviderSession:
-    if not credentials:
-        raise unauthorized("provider")
+def require_dashboard(request: Request):
+    """Only same-origin dashboard fetches may establish or use a cookie session."""
+    origin = request.headers.get("origin")
+    check_origin = origin is not None or request.method != "GET"
+    loopback = request.url.hostname in ("localhost", "127.0.0.1", "::1")
+    if (request.headers.get("x-meshcompute-dashboard") != "1"
+            or request.headers.get("sec-fetch-site", "same-origin") != "same-origin"
+            or (check_origin and origin != f"{request.url.scheme}://{request.url.netloc}")
+            or (request.url.scheme != "https" and not loopback)):
+        raise HTTPException(403, "Use the dashboard on the controller origin over HTTPS or loopback")
+
+
+def provider_key(request: Request, credentials: Bearer) -> str:
+    if credentials:
+        token = credentials.credentials
+    else:
+        token = request.cookies.get(SESSION_COOKIE)
+        if not token or "authorization" in request.headers:
+            raise unauthorized("provider")
+        require_dashboard(request)
+    return token_digest(token)
+
+
+SessionKey = Annotated[str, Depends(provider_key)]
+
+
+def active_session(session: Session, key: str) -> ProviderSession | None:
     # A completed logout must also fence requests waiting on this session.
-    login = session.get(ProviderSession, token_digest(credentials.credentials), with_for_update=True)
-    if login is None or login.expires_at <= controller_now(session):
+    login = session.get(ProviderSession, key, with_for_update=True)
+    return login if login and login.expires_at > controller_now(session) else None
+
+
+def provider_session(request: Request, key: SessionKey, session: DatabaseSession) -> ProviderSession:
+    login = active_session(session, key)
+    if login is None:
         raise unauthorized("provider")
+    # Another tab may have replaced the shared cookie since this view loaded.
+    if "authorization" not in request.headers:
+        if request.headers.get("x-meshcompute-provider") != str(login.provider_id):
+            raise unauthorized("provider")
     return login
 
 

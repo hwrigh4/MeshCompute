@@ -3,7 +3,8 @@
 For macOS and Windows, start with [Phase 11 worker hosts](#phase-11-worker-hosts).
 The [Phase 12 guide](installers.md) covers building native packages and testing
 the installed background service.
-The [Phase 13 guide](providers.md) covers provider accounts, enrollment and revocation.
+The [provider guide](providers.md) covers accounts, the Phase 14 dashboard,
+enrollment and revocation.
 
 Use a separate database for disposable lab identities. Direct controller
 startup defaults to enrolled devices. The loopback `make dev-controller`
@@ -114,8 +115,8 @@ Inspection prints JSON grouped into workers, jobs, attempts, and allocations:
 - Allocations: worker/attempt IDs and reserved CPU/memory.
 
 It reads explicit response/diagnostic fields, never credentials or token hashes.
-Direct database access is deliberate for the local lab; no diagnostic production
-API or web dashboard is added.
+Direct database access is deliberate for the local lab. The provider dashboard
+uses the owner-scoped API and excludes these unowned lab workers.
 
 ## Logical workers and jobs
 
@@ -1226,6 +1227,32 @@ variant also runs two enrolled workers, revokes one during a real job and
 checks local container cleanup and stop-all. It waits for normal lease expiry
 and verifies the retry completes on the second worker. CI runs this on each
 Linux engine. Run `make test-service-unit` to check the native launcher.
+
+## Phase 14 dashboard checks
+
+Use the same disposable loopback PostgreSQL setup as `make test-accounts`.
+That target now checks dashboard assets, cookie restrictions, stale account
+IDs and concurrent password changes. No new migration is required.
+
+For a browser test, install Google Chrome and add Playwright to your test
+environment. The application itself has no browser automation dependency.
+
+```bash
+.venv/bin/python -m pip install "playwright>=1.50,<2"
+make test-dashboard
+```
+
+This runs the account checks, then starts a temporary loopback controller and
+a headless Chrome session. It signs up, reloads, enrolls a simulated device,
+waits for live telemetry, checks mobile revocation, changes the password and
+signs out. The controller and browser exit before schema cleanup. The Linux
+Docker CI job runs this check once per workflow.
+
+To inspect the UI manually, follow the [controller setup](../README.md#run-locally)
+and [dashboard guide](providers.md#provider-dashboard). Leave the tab visible,
+pause a disposable enrolled worker locally, and check the difference between
+usage and available capacity. Stop the controller briefly to see the stale
+data notice. Restart it and confirm automatic reconnection.
 
 ## Phase 10 Linux CI
 

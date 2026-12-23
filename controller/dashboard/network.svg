@@ -1,0 +1,62 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 680" fill="none">
+  <defs>
+    <pattern id="mesh" width="88" height="48" patternUnits="userSpaceOnUse" x="8" y="4">
+      <path d="M0 0 88 48M88 0 0 48" stroke="#bddaff" stroke-opacity=".14"/>
+      <circle cx="44" cy="24" r="1.8" fill="#c9dfff" fill-opacity=".48"/>
+    </pattern>
+    <radialGradient id="fade"><stop offset=".6" stop-color="white"/><stop offset="1" stop-color="white" stop-opacity="0"/></radialGradient>
+    <mask id="edge"><ellipse cx="360" cy="342" rx="442" ry="343" fill="url(#fade)"/></mask>
+    <linearGradient id="cap" x1="0" x2=".7" y2="1">
+      <stop stop-color="white"/><stop offset="1" stop-color="#c8dbff"/>
+    </linearGradient>
+    <linearGradient id="side" x1="0" y1="0" x2="1" y2=".15">
+      <stop stop-color="#b5d4ff"/><stop offset=".49" stop-color="#7896ff"/>
+      <stop offset=".52" stop-color="#4861db"/><stop offset="1" stop-color="#8099ff"/>
+    </linearGradient>
+    <linearGradient id="glass" x1="0" y1="0" x2=".7" y2="1">
+      <stop stop-color="#86abff" stop-opacity=".3"/><stop offset="1" stop-color="#2538cc"/>
+    </linearGradient>
+    <g id="tile" stroke-linejoin="round">
+      <path d="M-120 0 H120 V23 Q120 28 113 32 L10 88 Q0 93 -10 88 L-113 32 Q-120 28 -120 23Z" fill="url(#side)" stroke="#b4d7ff"/>
+      <path d="M-113 -7 -10 -63 Q0 -68 10 -63 L113 -7 Q127 0 113 7 L10 63 Q0 68 -10 63 L-113 7 Q-127 0 -113 -7Z" fill="url(#cap)" stroke="white" stroke-width="2"/>
+      <path d="M86 31 105 21" stroke="#9effee" stroke-width="4" stroke-linecap="round"/>
+    </g>
+    <g id="pad" stroke="#b8d8ff" stroke-width="1.3">
+      <path d="M-120 0 0 -65 120 0 0 65Z" fill="url(#glass)"/>
+      <path d="M-120 0V10L0 75 120 10V0 M0 65V75" fill="url(#glass)"/>
+    </g>
+    <g id="device">
+      <use href="#pad" transform="scale(.57)"/>
+      <use href="#tile" transform="translate(0 -29) scale(.38)"/>
+      <use href="#tile" transform="translate(0 -48) scale(.38)"/>
+      <path d="M-13 -48 0 -55 13 -48 0 -41Z" fill="#4a5ff3"/>
+    </g>
+    <g id="spark" stroke="#b8f9ff" stroke-width="1.5"><path d="M-5 0H5 M0 -5V5"/></g>
+  </defs>
+  <path d="M0 0H720V680H0Z" fill="url(#mesh)" mask="url(#edge)"/>
+  <g stroke-linejoin="round">
+    <path id="circuit" d="M140 244 360 364 580 244 M140 484 360 364 580 484 M360 124 228 196 360 268 492 196 360 124 M96 364 360 508 624 364 M316 388 228 436 228 508 360 580 492 508 492 436 404 388" stroke="#93bcff" stroke-width="2"/>
+    <use href="#circuit" stroke="#c1ffff" stroke-width="3" stroke-dasharray="22 241"/>
+    <path d="M360 48V580 M140 146V515 M580 146V515" stroke="#cbdbff" stroke-dasharray="3 6" opacity=".4"/>
+  </g>
+  <g stroke="white" fill="#76eceb" stroke-width="2">
+    <circle cx="96" cy="364" r="4"/><circle cx="624" cy="364" r="4"/>
+    <circle cx="228" cy="508" r="4"/><circle cx="492" cy="508" r="4"/>
+    <circle cx="228" cy="196" r="4"/><circle cx="492" cy="196" r="4"/>
+    <circle cx="360" cy="580" r="5"/>
+  </g>
+  <use href="#device" x="140" y="244"/><use href="#device" x="580" y="244"/>
+  <use href="#device" x="360" y="124"/>
+  <use href="#device" x="140" y="484"/><use href="#device" x="580" y="484"/>
+  <use href="#pad" transform="translate(360 364) scale(1.32)"/>
+  <use href="#pad" transform="translate(360 343) scale(1.15)"/>
+  <use href="#tile" x="360" y="307"/><use href="#tile" x="360" y="265"/>
+  <use href="#tile" x="360" y="223"/>
+  <g fill="#4658eb" transform="translate(360 222) scale(2.35 1.55) translate(-20 -20)">
+    <path d="M20 1 39 11.5 20 22 1 11.5Z"/>
+    <path d="m1 20 5.2-2.9L20 24.7l13.8-7.6L39 20 20 30.5Z" opacity=".78"/>
+    <path d="m1 28.5 5.2-2.9L20 33.2l13.8-7.6 5.2 2.9L20 39Z" opacity=".55"/>
+  </g>
+  <use href="#spark" x="316" y="535"/><use href="#spark" x="80" y="295"/>
+  <use href="#spark" x="521" y="115"/><use href="#spark" x="536" y="364"/>
+</svg>

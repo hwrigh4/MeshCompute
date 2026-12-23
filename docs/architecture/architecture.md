@@ -2,7 +2,7 @@
 
 The companion PDF records the Phase 8 snapshot at `f77645a`. This Markdown
 guide includes continuous execution, observability, desktop hosts, native
-background services and Phase 13 device ownership.
+background services, provider ownership and the Phase 14 web dashboard.
 
 ## 1. Purpose and scope
 
@@ -17,6 +17,7 @@ Providers retain control over the resources they contribute. Leases, bounded ret
 ```mermaid
 flowchart TD
     R[Requester or operator] -->|HTTP job API| C[FastAPI controller]
+    B[Provider browser] -->|Same-origin dashboard and provider API| C
     C -->|SQLAlchemy transactions| D[(PostgreSQL)]
     M[macOS CLI] -->|Podman Machine SSH| W
     N[Windows CLI] -->|WSL2| W
@@ -30,6 +31,7 @@ flowchart TD
 | Component | Responsibility | Main source |
 | --- | --- | --- |
 | FastAPI controller | Worker/job APIs, authenticated attempt mutations, recovery task | `controller/main.py`, `controller/api/` |
+| Provider dashboard | Login, private inventory, resource monitoring and credential management | `controller/dashboard.html`, `controller/dashboard/` |
 | Claim scheduler | Select oldest fitting queued job; reserve resources atomically | `controller/scheduler/claims.py` |
 | PostgreSQL | Durable job/attempt state, worker identities, reservation ledger, lease deadlines | `controller/models/` |
 | Host CLI | Select the Linux environment, pass command settings and supervise the guest | `worker/main.py`, `worker/host.py`, `worker/guest.py` |
@@ -104,6 +106,33 @@ contribution is zero. Active reservations remain visible until lease expiry.
 An online worker cleans up on rejection. A disconnected agent still enforces
 its local deadline. Standard recovery alone decides when to release capacity
 and retry a lost attempt. Remote revocation cannot confirm physical cleanup.
+
+### Browser access and monitoring
+
+FastAPI serves the HTML, JavaScript, CSS and SVG files packaged with the
+controller. The [dashboard](../providers.md#provider-dashboard) uses the
+existing owner-scoped provider routes. A browser session uses the same
+digest, expiry and logout checks as a CLI session. The browser receives
+the secret in an HTTP-only cookie. Same-origin checks and a required custom
+header guard cookie access. An account ID check fences stale tabs. The
+browser never contacts workers, the database or the engine.
+
+Password rotation locks the account before checking the session and current
+password. It replaces the hash and deletes the account's sessions atomically.
+Login holds a shared account lock through session issuance. A login using the
+previous password therefore cannot issue a valid session after rotation.
+Worker credentials, pending enrollment grants, reservations and leases keep
+their independent lifetimes.
+
+The visible tab polls paginated device and enrollment lists every five
+seconds. Reads across pages are eventually consistent. A failed refresh
+keeps the last complete display with a timestamp and uses bounded backoff.
+Writes require an explicit user action and are never automatically replayed.
+The chart keeps up to 15 minutes of samples in tab memory. Each reporting
+worker identity with a heartbeat less than 15 seconds old contributes equally
+to the mean. Offline and revoked identities contribute no telemetry. Only
+healthy devices contribute to the overview capacity figures. The per-device
+view retains outstanding reservations even after revocation.
 
 ### Assignment and capacity
 

@@ -158,6 +158,64 @@ async def exercise(api, legacy, original):
     print("PASS provider session logout and expiry")
 
 
+async def dashboard(api):
+    home = await api.get("/")
+    assert home.status_code == 200 and home.content == (await api.get("/dashboard")).content
+    assert "frame-ancestors 'none'" in home.headers["content-security-policy"]
+    for asset in ("console.js", "fleet.js", "chart.js", "console.css", "mark.svg", "network.svg"):
+        assert (await api.get("/dashboard/assets/" + asset)).status_code == 200
+
+    base = "/v1/providers"
+    origin = str(api.base_url).rstrip("/")
+    account = dict(username="web-test", password=secrets.token_urlsafe(24))
+    provider = (await api.post(base + "/register", json=account)).json()
+    login = base + "/browser-session"
+    assert (await api.post(login, json=account)).status_code == 403
+    headers = {"X-MeshCompute-Dashboard": "1", "Origin": origin}
+    assert (await api.get(login, headers=headers)).json() is None
+    response = await api.post(login, json=account, headers=headers)
+    assert response.status_code == 204 and not response.content
+    assert response.headers["cache-control"] == "no-store"
+    cookie = response.headers["set-cookie"].lower()
+    assert all(flag in cookie for flag in ("secure", "httponly", "samesite=strict", "path=/v1/providers"))
+    assert (await api.get(base + "/me")).status_code == 403
+    assert (await api.get(login, headers=headers)).json() == provider
+    headers["X-MeshCompute-Provider"] = provider["id"]
+    assert (await api.get(base + "/me", headers=headers)).json() == provider
+    path = base + "/enrollments"
+    for override, expected in [
+        ({"Origin": "https://other.example"}, 403),
+        ({"Sec-Fetch-Site": "cross-site"}, 403),
+        ({"X-MeshCompute-Provider": str(uuid4())}, 401),
+    ]:
+        assert (await api.post(path, headers=headers | override)).status_code == expected
+    assert (await api.get(path, headers=headers)).json() == []
+    grant = (await api.post(path, headers=headers)).json()
+    assert grant["token"] not in (await api.get(path, headers=headers)).text
+    assert (await api.delete(path + "/" + grant["id"], headers=headers)).status_code == 204
+    assert (await api.post(base + "/logout", headers=headers)).status_code == 204
+    assert not api.cookies and (await api.get(base + "/devices", headers=headers)).status_code == 401
+    print("PASS dashboard assets, protected cookie session, origin and account checks, cancellation and logout")
+
+    sessions = [(await api.post(base + "/login", json=account)).json()["token"] for _ in range(2)]
+    clients = [{"Authorization": "Bearer " + token} for token in sessions]
+    rotate = base + "/password"
+    passwords = dict(current_password=account["password"], new_password=secrets.token_urlsafe(24))
+    bad = await api.post(rotate, headers=clients[0], json=dict(passwords, new_password="too-short"))
+    assert bad.status_code == 422 and "too-short" not in bad.text and account["password"] not in bad.text
+    wrong = dict(passwords, current_password=secrets.token_urlsafe(24))
+    assert (await api.post(rotate, headers=clients[0], json=wrong)).status_code == 403
+    changes = await asyncio.gather(*(api.post(rotate, headers=client, json=passwords) for client in clients))
+    assert sorted(r.status_code for r in changes) == [204, 401]
+    for client in clients:
+        assert (await api.get(base + "/me", headers=client)).status_code == 401
+    assert (await api.post(login, json=account, headers=headers)).status_code == 401
+    account["password"] = passwords["new_password"]
+    assert (await api.post(login, json=account, headers=headers)).status_code == 204
+    assert (await api.post(base + "/logout", headers=headers)).status_code == 204
+    print("PASS password verification, redaction, concurrent rotation and invalidation of all sessions")
+
+
 def live_revocation():
     from local_test.lab import Lab, LabError
     from local_test.provider import control, running, worker
@@ -204,6 +262,7 @@ def live_revocation():
 async def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--live", action="store_true", help="Also run two real Linux workers")
+    parser.add_argument("--browser", action="store_true", help="Also test the dashboard with Playwright and Chrome")
     args = parser.parse_args()
     settings = get_settings()
     url = make_url(settings.database_url)
@@ -230,6 +289,11 @@ async def main():
         command.upgrade(config, "head")
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as api:
             await exercise(api, legacy, original)
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="https://test") as api:
+            await dashboard(api)
+        if args.browser:
+            from local_test.dashboard import exercise_browser
+            await exercise_browser(app, HEARTBEAT)
         if args.live:
             await asyncio.to_thread(live_revocation)
     finally:
