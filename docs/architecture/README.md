@@ -77,10 +77,11 @@ Run from the repository root with the virtual environment active. See the runboo
 | `mesh-worker reconcile` | Diagnose and reconcile local execution against controller state |
 | `make test-execution` | Exercise real end-to-end execution with a running controller |
 | `make test-continuous` | Exercise two real workers, controller outage, provider controls and lease recovery |
+| `make test-accounts-live` | Revoke an enrolled worker while it executes and verify recovery on another worker |
 
 ## Current limits
 
-- This is a trusted local MVP. Requester APIs and worker registration are unauthenticated; there is no public marketplace or production multi-tenancy.
+- [Provider accounts](../providers.md) protect enrolled devices. Anonymous registration applies only to lab mode. Requester APIs remain open on the trusted network.
 - Continuous execution handles one attempt at a time per worker process. Use distinct worker identities across hosts.
 - Requester cancellation works only for queued jobs. Ordinary failures/timeouts are terminal; only `LOST` and `PREEMPTED` retry.
 - `run` preempts work that exceeds revised contribution limits. `work-once` retains its original behavior on contribution changes after admission.

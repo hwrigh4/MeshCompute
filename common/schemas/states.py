@@ -8,6 +8,7 @@ class WorkerState(StrEnum):
     DRAINING = "DRAINING"
     PAUSED = "PAUSED"
     OFFLINE = "OFFLINE"
+    REVOKED = "REVOKED"
 
 
 class JobState(StrEnum):

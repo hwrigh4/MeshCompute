@@ -11,12 +11,11 @@ is the product and architecture source of truth.
 - [API reference](docs/api.md): controller endpoints, authentication, schemas, leases, and reconciliation.
 - [Worker setup for Linux, macOS and Windows](docs/development.md#phase-11-worker-hosts) covers guest selection, registration and provider controls.
 - [Native installers and background services](docs/installers.md) covers enrollment, login startup, credentials, upgrades and removal.
+- [Provider accounts and devices](docs/providers.md) covers private inventory, linking existing workers and revoking credentials.
 - [Continuous integration](docs/development.md#phase-10-linux-ci) runs Linux integration tests and desktop launcher checks on every push and pull request.
 - [PDF downloads](docs/architecture/README.md#read-more).
 
-These guides describe implementation baseline `f77645a` and identify differences
-from the intended design. Some phase-specific notes below describe earlier stages;
-use the guides for a consolidated view of current behavior at that baseline.
+The PDFs record an earlier snapshot. Use the Markdown guides for current setup.
 
 Phases 1–4 implement the FastAPI/PostgreSQL controller, Linux worker heartbeats,
 Podman/Docker capability detection, a persisted job queue, and atomic worker-pull
@@ -58,33 +57,24 @@ the `postgresql+psycopg://` driver. Environment variables override `.env` values
 The default matches the development database in `docker-compose.yml`.
 Migrations run explicitly; the application does not create tables at startup.
 
-The development database is bound to localhost with development-only credentials.
-Registration and listing are currently unauthenticated: keep this foundation on
-a trusted local network. Worker-specific heartbeats require the registration
-bearer token. Use HTTPS when connecting outside localhost to protect that token
-in transit.
+Keep this controller on a trusted network. Provider accounts protect device
+ownership. Job submission, job and attempt inspection, cancellation and metrics
+remain open to clients that can reach the controller. Use HTTPS beyond loopback.
 
 ## Smoke check
 
 ```bash
 curl --fail http://127.0.0.1:8000/health
-curl --fail -X POST http://127.0.0.1:8000/v1/workers/register \
-  -H 'Content-Type: application/json' \
-  -d '{"name":"worker-a","agent_version":"0.1.0"}'
-curl --fail 'http://127.0.0.1:8000/v1/workers?limit=100&offset=0'
+python installers/build.py portable
+python -I dist/mesh-service.pyz provider register --controller-url http://127.0.0.1:8000 --username alice
+python -I dist/mesh-service.pyz provider devices --controller-url http://127.0.0.1:8000 --username alice
 ```
 
 - `GET /health` returns `{"status":"ok"}` when PostgreSQL is reachable, or HTTP
   503 when unavailable. It checks connectivity, not migration status.
-- `POST /v1/workers/register` returns HTTP 201 with a new UUID, name, agent version,
-  `REGISTERING` state, timestamps, and a one-time bearer `token`. Supply the token
-  to the worker through its process environment. Only a SHA-256 digest of the
-  random token is persisted by the controller; neither component writes the
-  plaintext token to disk or logs.
-  Each registration creates a separate identity; names need not be unique.
-- `GET /v1/workers` returns identities without tokens or token hashes, ordered by
-  creation time and ID. `limit` defaults to 100 (maximum 1000); `offset` defaults
-  to zero. Registration does not imply that a worker is healthy or schedulable.
+- Choose a unique username and a password of 15–256 characters. Register once.
+  An empty device list is expected for a new account. Follow the
+  [Phase 13 guide](docs/providers.md) to enroll your first worker.
 - `/docs` provides the OpenAPI interface.
 
 To check migration/model consistency, run `alembic check`. To stop the local
@@ -120,6 +110,10 @@ container images. Choose multi-architecture images for a mixed ARM64 and x86-64
 fleet because scheduling currently checks runtime and capacity only.
 
 ## Register and start a Linux worker
+
+For an owned device use [provider enrollment](docs/providers.md). The example
+below is for a disposable **unowned lab worker** on `make dev-controller`.
+Direct Uvicorn startup disables this registration route by default.
 
 The foreground agent uses an existing identity. Background enrollment and
 OS credential storage belong to `mesh-service`. This example captures the registration response in memory
@@ -181,7 +175,7 @@ stop polling and clean active work before attempting to report preemption.
 
 The worker does not read `.env` or create a credential file. Keep the token out
 of command-line arguments and logs; unset `MESHCOMPUTE_WORKER_TOKEN` when done.
-If the token is lost, register a new identity. Token rotation is not implemented.
+If an owned worker token is lost, revoke that device and enroll a new identity.
 
 ## Heartbeats and resource reporting
 
@@ -260,7 +254,8 @@ writes. Workers that never heartbeat remain `REGISTERING`.
 The API uses `effective_worker_state` in `controller/services/worker_health.py`;
 scheduling uses the same function rather than persisted state alone.
 
-To observe this locally, run the worker, list `/v1/workers`, stop the worker, and
+To observe this locally, run the worker, list your provider devices (or
+`/v1/workers` for unowned lab workers), stop the worker, and
 list again after 15 and 31 seconds. With automatic engine selection, two unavailable
 engine sockets produce `DEGRADED`; either usable Linux engine produces `HEALTHY`.
 Heartbeat requests with missing, incorrect, or another worker's token return 401.
@@ -269,7 +264,7 @@ Heartbeat requests with missing, incorrect, or another worker's token return 401
 
 Requester job endpoints are unauthenticated in this local MVP. Anyone with access
 to the controller can submit, inspect, or cancel queued jobs. Keep the controller
-on a trusted local network. No accounts or requester authorization are implemented.
+on a trusted local network. Provider sessions do not grant requester authorization.
 
 Submit a container workload:
 

@@ -6,7 +6,7 @@ from common.logging import configure_logging
 from controller import metrics
 from controller.services.recovery import recovery_loop
 
-from controller.api import attempts, health, jobs, workers
+from controller.api import attempts, health, jobs, providers, workers
 from controller.api.body_limit import AttemptBodyLimit
 
 
@@ -24,6 +24,7 @@ async def lifespan(app):
 
 app = FastAPI(title="MeshCompute", version="0.1.0", lifespan=lifespan)
 app.include_router(health.router)
+app.include_router(providers.router)
 app.include_router(workers.router)
 app.include_router(jobs.router)
 

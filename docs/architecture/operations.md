@@ -4,6 +4,10 @@ Version 1.0 · 5 October 2026 · Implementation snapshot `f77645a5bc2ea6b5e456bd
 
 ## 1. Operating scope
 
+For current account and device operations see [provider enrollment and
+revocation](../providers.md). The foreground registration examples below use
+the unowned development lab mode enabled by `make dev-up`.
+
 This runbook covers the Linux local lab with a FastAPI controller, PostgreSQL in Podman or Docker Compose, and Linux worker processes.
 
 Run commands from the MeshCompute repository root. Examples use `podman-compose`; if your working setup uses the Compose plugin, use `COMPOSE='podman compose'`. Docker users can use `COMPOSE='docker compose'`, with the Docker-specific engine and image targets. Do not mix engines accidentally: their image stores can differ.
@@ -57,7 +61,9 @@ alembic current
 alembic check
 ```
 
-Expected: health returns `{"status":"ok"}`, controller/database checks succeed, and schema matches the reviewed migration head `0006`. `/health` only checks database connectivity; it can pass while migrations are wrong. Use `http://127.0.0.1:8000/docs` for API inspection.
+Check that health returns `{"status":"ok"}` and verify the migration head
+`0007` separately. Health checks database connectivity only. Use
+`http://127.0.0.1:8000/docs` for API inspection.
 
 ### Build example images explicitly
 

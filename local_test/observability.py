@@ -34,7 +34,7 @@ def samples(body, secrets=()):
     result = {}
     allowed = {'state', 'engine', 'reason', 'outcome', 'operation', 'le'}
     domains = {
-        'state': {'REGISTERING', 'HEALTHY', 'DEGRADED', 'PAUSED', 'DRAINING', 'OFFLINE',
+        'state': {'REGISTERING', 'HEALTHY', 'DEGRADED', 'PAUSED', 'DRAINING', 'OFFLINE', 'REVOKED',
                   'QUEUED', 'RUNNING', 'SUCCEEDED', 'FAILED', 'CANCELLED', 'TIMED_OUT', 'LOST', 'PREEMPTED'},
         'engine': {'podman', 'docker', 'none'},
         'reason': {'worker_ineligible', 'worker_busy', 'insufficient_capacity', 'no_fitting_job', 'attempt_limit',

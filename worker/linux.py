@@ -13,14 +13,14 @@ from pydantic import ValidationError
 from common.logging import configure_logging, event
 from worker import metrics
 from worker.agent.loop import HeartbeatRejected, run_agent
-from worker.agent.claim import ClaimFailed, claim_once
+from worker.agent.claim import ClaimFailed, ClaimRejected, claim_once
 from worker.agent.leases import LeaseLost
-from worker.agent.reconciliation import reconcile, ReconciliationFailed
+from worker.agent.reconciliation import reconcile, ReconciliationFailed, ReconciliationRejected
 from worker.agent.execution import ReportingFailed, run_execution
 from worker.config import WorkerSettings
 from worker.executors.compatible import ExecutionError
 from worker.executors.container import ContainerExecutor
-from worker.main import CONTROLS
+from worker.main import CONTROLS, REJECTED_EXIT
 from worker.preemption.control import ControlError, command
 
 
@@ -98,6 +98,9 @@ def run(args, *, supervised=False) -> None:
             asyncio.run(serve(settings, args.action, supervised=supervised))
     except (HeartbeatRejected, ClaimFailed, ReportingFailed, LeaseLost, ControlError, ReconciliationFailed, metrics.MetricsUnavailable) as exc:
         event(logger, "worker.failed", level=logging.ERROR, worker_id=settings.id, action=args.action or "heartbeat", error_type=type(exc).__name__)
+        if supervised and args.action == 'run' and isinstance(exc, (HeartbeatRejected, ClaimRejected, ReconciliationRejected)):
+            print(str(exc), file=sys.stderr)
+            raise SystemExit(REJECTED_EXIT) from None
         raise SystemExit(str(exc)) from None
     except (OSError, TimeoutError, ValueError):
         message = 'Worker/control failed; inspect provider settings, permissions, and live agent.'

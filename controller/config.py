@@ -11,6 +11,7 @@ class Settings(BaseSettings):
     database_url: str = (
         "postgresql+psycopg://meshcompute:meshcompute@localhost:5432/meshcompute"
     )
+    allow_unowned_workers: bool = False
 
 
 @lru_cache

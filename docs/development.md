@@ -3,6 +3,13 @@
 For macOS and Windows, start with [Phase 11 worker hosts](#phase-11-worker-hosts).
 The [Phase 12 guide](installers.md) covers building native packages and testing
 the installed background service.
+The [Phase 13 guide](providers.md) covers provider accounts, enrollment and revocation.
+
+Use a separate database for disposable lab identities. Direct controller
+startup defaults to enrolled devices. The loopback `make dev-controller`
+and `make dev-up` commands enable anonymous lab registration and listing of
+unowned workers. The scheduler reset removes all workers in its database,
+including owned identities. Keep real accounts and workers out of that lab.
 
 This Linux development lab uses real APIs, authentication, PostgreSQL transactions,
 and the allocation ledger. Phase 4.5 scheduler fixtures simulate worker hardware;
@@ -887,7 +894,7 @@ startup/reconnect reconciliation; at-least-once overlap remains possible.
 
 No migration 0007 is needed: attempt states are stored as VARCHAR(16), with no
 state-enumeration database constraint, and existing result fields/indexes suffice.
-`alembic check` should remain clean at 0006. Do not run older code against new
+`alembic check` should remain clean at head. Do not run older code against new
 PREEMPTED history; downgrade validation belongs only in an empty disposable DB.
 
 ### Provider-control validation
@@ -971,7 +978,7 @@ fall back to lease recovery, never assumed release.
 Heartbeats carry at most 128 cached, ownership-verified active attempt IDs. These
 are observational, not persisted authority or a substitute for a complete engine
 scan. Discovery has count/response-size/time bounds; failed or oversized scans
-block claims. No new database fields or migration are needed; head remains 0006.
+block claims. Phase 8 added no database fields.
 Requester attempt reads remain local-MVP APIs, unsuitable for public exposure
 without requester authentication.
 
@@ -1196,6 +1203,30 @@ after the run. It stores the two test identities in the ignored
 `.meshcompute-lab/continuous-workers.json`, which the explicit lab reset
 clears along with database state.
 
+## Phase 13 accounts and enrollment tests
+
+Run `make test-accounts` with a local PostgreSQL database named
+`meshcompute*` and permission to create a schema. The test creates a unique
+schema, applies revision 0006, seeds an unowned worker and migrates to head.
+It exercises the ASGI API, including concurrent token redemption, cross-account
+denials, linking and revocation. It backdates a test lease to exercise recovery.
+The schema is dropped at exit. No running controller or container engine is
+needed for this check.
+
+On Linux, build the matching fixtures and run the live variant with an unused
+loopback port. Stop any other lab tests and helper agents first.
+
+```bash
+make examples-build-podman
+MESHCOMPUTE_WORKER_CONTAINER_ENGINE=podman MESHCOMPUTE_LAB_URL=http://127.0.0.1:8006 make test-accounts-live
+```
+
+For Docker use `make examples-build-docker` and select `docker`. The live
+variant also runs two enrolled workers, revokes one during a real job and
+checks local container cleanup and stop-all. It waits for normal lease expiry
+and verifies the retry completes on the second worker. CI runs this on each
+Linux engine. Run `make test-service-unit` to check the native launcher.
+
 ## Phase 10 Linux CI
 
 The [CI workflow](../.github/workflows/ci.yml) runs on every push and
@@ -1215,6 +1246,10 @@ running controller. Stop that controller before running `make test-continuous`,
 specified by `MESHCOMPUTE_LAB_URL`.
 
 ## Phase 11 worker hosts
+
+These foreground examples use anonymous registration on a loopback lab
+controller. For an owned device use [provider enrollment](providers.md)
+and the [native launcher](installers.md).
 
 Use a trusted Linux machine, Podman Machine or WSL2 distribution. The Linux
 agent needs Python 3.12+, a working container API, cgroup v2 and the isolation

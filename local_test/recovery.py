@@ -18,6 +18,8 @@ from urllib.parse import urlsplit
 from uuid import UUID
 
 import httpx
+from alembic.config import Config
+from alembic.script import ScriptDirectory
 from sqlalchemy import select, text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
@@ -75,7 +77,8 @@ class RecoveryLab:
                 raise LabError('Controller port is occupied. Stop your lab controller first; keep PostgreSQL running. No process stopped.') from None
         clean(lab)
         with lab.engine.connect() as connection:
-            if connection.execute(text('SELECT version_num FROM alembic_version')).scalar_one() != '0006':
+            head = ScriptDirectory.from_config(Config('alembic.ini')).get_current_head()
+            if connection.execute(text('SELECT version_num FROM alembic_version')).scalar_one() != head:
                 raise LabError('Run make dev-migrate before test-recovery')
         settings = WorkerSettings(id='00000000-0000-0000-0000-000000000000', token='probe', container_engine=engine)
         backend = asyncio.run(ContainerExecutor(settings.podman_socket, settings.docker_socket, engine).select())
@@ -89,7 +92,8 @@ class RecoveryLab:
 
     def start_controller(self):
         self.controller = subprocess.Popen([sys.executable, '-m', 'uvicorn', 'controller.main:app',
-                                           '--host', self.host, '--port', str(self.port), '--log-level', 'warning'])
+                                           '--host', self.host, '--port', str(self.port), '--log-level', 'warning'],
+                                          env=dict(os.environ, MESHCOMPUTE_ALLOW_UNOWNED_WORKERS='true'))
         def ready():
             if self.controller.poll() is not None:
                 raise LabError('Owned controller exited before becoming ready')

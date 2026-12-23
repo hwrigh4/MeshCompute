@@ -1,0 +1,112 @@
+# Provider accounts and device ownership
+
+Phase 13 gives each provider a private inventory of worker identities. An
+enrolled device is one worker UUID. A name, machine, guest or IP address can
+be shared by several identities. Revoking a device disables that UUID.
+
+## Prepare the controller and launcher
+
+Back up PostgreSQL and stop old controllers before running `alembic upgrade head`.
+Migration `0007` preserves existing credentials, jobs and allocations. Old
+workers continue to run unowned and can be linked once. Run the new controller
+on a trusted network. Use HTTPS outside a loopback lab. Job and attempt APIs
+and metrics are still open, and anyone who can reach signup can create an
+account. This deployment is intended for trusted participants.
+
+Use the [native launcher](installers.md) built from the current source, or run
+`python3 installers/build.py portable` and substitute
+`python3 -I dist/mesh-service.pyz` for `mesh-service`. On Windows substitute
+`& "$env:LOCALAPPDATA\Programs\MeshCompute\mesh-service.cmd"` in PowerShell.
+Update older installations and run `mesh-service upgrade` to refresh their
+private worker runtime.
+
+## Create an account
+
+Choose a username of 3–64 ASCII letters, digits, underscores, dots or hyphens,
+starting with a letter or digit. Usernames are case insensitive. Choose a unique
+password of 15–256 characters. There is no password reset flow yet.
+
+```bash
+mesh-service provider register --username alice --controller-url http://127.0.0.1:8000
+mesh-service provider devices --username alice --controller-url http://127.0.0.1:8000
+```
+
+Each management command prompts for the password, uses a temporary session and
+logs out at the end. No running local worker is required. The first device list
+is empty. API clients can reuse a session for up to 12 hours. Logging out
+leaves existing devices and unexpired enrollment tokens intact.
+
+## Enroll a new device
+
+On a trusted terminal request one grant per device.
+
+```bash
+mesh-service provider enrollment --username alice --controller-url http://127.0.0.1:8000
+```
+
+The response contains the grant ID, expiry and a **one-time token**. Keep the
+token out of chat, command arguments, screenshots and logs. Transfer it privately
+to the intended device. Never use someone else's grant unless you intend to
+give their account control of that device identity.
+
+Within ten minutes run the following command on a prepared Linux device, or
+use the [macOS or Windows examples](installers.md#install-and-enroll). Supply
+the token at the hidden prompt. The target controller must be the one that
+issued the grant.
+
+```bash
+mesh-service install --enroll linux-01 --controller-url http://127.0.0.1:8000 \
+  --engine podman --cpu 1 --memory 512
+mesh-service status
+```
+
+For unattended installation a secret manager can supply
+`MESHCOMPUTE_ENROLLMENT_TOKEN` to that process. The launcher removes the
+variable before invoking the runtime. Only the resulting worker credential
+goes into its OS credential store. Enrollment starts the background worker.
+Use `provider devices` to check the UUID, heartbeat, effective state, engine
+capabilities, contribution and reservations.
+
+If an enrollment response is lost, check the device list and outstanding
+grants before trying again. The command never automatically repeats registration.
+Revoke an unreachable newly created identity before requesting another grant.
+
+```bash
+mesh-service provider pending --username alice --controller-url http://127.0.0.1:8000
+mesh-service provider cancel --id ENROLLMENT_UUID --username alice --controller-url http://127.0.0.1:8000
+```
+
+Cancellation invalidates an unused grant. A consumed grant disappears from the
+pending list. Check the device inventory if cancellation returns HTTP 404.
+
+## Link a pre-existing worker
+
+Generate a fresh grant, then run `mesh-service link` on the installed device.
+It uses the stored worker credential and prompts for the grant. If the Linux
+guest uses a different route, pass `--registration-url` with the trusted host
+URL of the **same** controller. The launcher sends both credentials there.
+
+Linking preserves the UUID, worker credential, reservations, limits and
+participation state. For a foreground worker, see the
+[link API](api.md#provider-accounts-and-enrollment). A linked identity cannot
+be reassigned to another account.
+
+## Revoke a worker
+
+For planned retirement use `mesh-service stop-all` first. For a lost or
+untrusted device revoke immediately from another trusted host.
+
+```bash
+mesh-service provider devices --username alice --controller-url http://127.0.0.1:8000
+mesh-service provider revoke --id WORKER_UUID --username alice --controller-url http://127.0.0.1:8000
+```
+
+The device remains in inventory as `REVOKED`. Its credential is permanently
+invalid, including on copied installations. The agent shuts down when it sees
+the rejection. The background service stays stopped after a permanent rejection.
+The controller cannot force an offline machine to stop. Outstanding assignments
+remain reserved until lease expiry, then normal recovery decides whether to retry.
+
+On a reachable machine local `status`, `stop-all` and `uninstall` remain
+available. Verify cleanup before uninstalling. Uninstall removes the local
+secret only. To contribute again, enroll a new UUID with a fresh grant.

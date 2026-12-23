@@ -17,6 +17,8 @@ def effective_worker_state(
     Persisted state alone is not an eligibility check. Call with the current UTC
     time; stale and participation states must never be treated as HEALTHY.
     """
+    if reported_state == WorkerState.REVOKED:
+        return WorkerState.REVOKED
     if last_heartbeat is None:
         return WorkerState.REGISTERING
     age = (now - last_heartbeat).total_seconds()

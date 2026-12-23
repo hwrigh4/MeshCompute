@@ -1,4 +1,4 @@
-# Local functional tests (Phases 4.5–7)
+# Local functional tests
 
 This repo-root Python package holds MeshCompute's local functional testing tools.
 It keeps these kinds of validation distinct:
@@ -237,3 +237,11 @@ execution, preemption, orphan removal and failed image pull use the real engine.
 Results remain inspectable with `make dev-state`; the owned controller stops on
 exit. Restart `make dev-up` afterward. See [observability documentation](../docs/development.md#phase-9-logs-and-metrics)
 for `/metrics`, optional loopback worker metrics, structured logs and definitions.
+
+## Provider accounts
+
+`make test-accounts` checks the ownership migration, enrollment races, credential
+expiry and revocation in a temporary PostgreSQL schema. On Linux use
+`make test-accounts-live` with the matching example images to test revocation
+during execution and real lease recovery. See the
+[Phase 13 setup](../docs/development.md#phase-13-accounts-and-enrollment-tests).

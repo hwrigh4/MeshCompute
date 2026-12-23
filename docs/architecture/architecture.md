@@ -1,7 +1,8 @@
 # MeshCompute Architecture Guide
 
 The companion PDF records the Phase 8 snapshot at `f77645a`. This Markdown
-guide includes continuous execution, Phase 9 observability and Phase 11 worker hosts.
+guide includes continuous execution, observability, desktop hosts, native
+background services and Phase 13 device ownership.
 
 ## 1. Purpose and scope
 
@@ -77,6 +78,35 @@ and leaves the controller's worker history intact. See the
 
 ## 3. Ownership and resource accounting
 
+### Provider identity
+
+A provider account owns zero or more devices. Each enrolled worker row has a
+single owner and retains its UUID through linking and revocation. Provider
+identity is independent of job submission and of a worker's attempt lease.
+
+The controller stores salted scrypt password hashes using the
+[OWASP 32 MiB profile](https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html#scrypt)
+and limits concurrent password calculations per process. Sessions, enrollment
+grants and worker bearers are separately generated 256-bit random values.
+Only their SHA-256 digests are retained in PostgreSQL. Each credential type is
+looked up only in its own table. The provider password and session stay out of
+the worker runtime.
+
+Enrollment locks a grant, validates expiry against PostgreSQL time after any
+lock wait and consumes it in the ownership transaction. Linking also requires
+the original worker bearer and an unowned worker row. The API scopes reads
+and revocation to the authenticated provider.
+
+Worker requests verify the bearer under the same worker row lock used by
+revocation. A request that commits first retains its outcome. Once revocation
+commits, the bearer digest is gone, effective health stays `REVOKED` and
+contribution is zero. Active reservations remain visible until lease expiry.
+An online worker cleans up on rejection. A disconnected agent still enforces
+its local deadline. Standard recovery alone decides when to release capacity
+and retry a lost attempt. Remote revocation cannot confirm physical cleanup.
+
+### Assignment and capacity
+
 Three authorities have different responsibilities: the provider controls actual local resources; PostgreSQL controls assignment and reservation records; a lease controls whether a worker may continue an attempt. Local container removal and controller allocation release are separate events.
 
 For each resource, schedulable capacity is `max(0, contributed capacity - active reservations)`. Physical capacity limits the advertised contribution. CPU utilization and currently free memory are telemetry, not the scheduling ledger. A healthy worker can contribute zero capacity and receive no work.
@@ -100,6 +130,9 @@ Worker locking serializes that identity's concurrent claims and contribution upd
 ```mermaid
 erDiagram
     JOBS ||--o{ JOB_ATTEMPTS : has
+    PROVIDERS ||--o{ PROVIDER_SESSIONS : authenticates
+    PROVIDERS ||--o{ DEVICE_ENROLLMENTS : issues
+    PROVIDERS |o--o{ WORKERS : owns
     WORKERS ||--o{ JOB_ATTEMPTS : executes
     JOB_ATTEMPTS ||--o| WORKER_ALLOCATIONS : reserves
     WORKERS ||--o{ WORKER_ALLOCATIONS : accounts
@@ -112,14 +145,15 @@ erDiagram
 | `job_attempts` | Job/worker foreign keys, unique `(job_id, attempt_number)`, engine, lease deadline, outcome, timestamps and bounded output tails. Active attempts must have a lease deadline. |
 | `worker_allocations` | Attempt ID is the primary key, allowing at most one allocation per attempt; worker foreign key and positive finite CPU/memory reservations. |
 
-Capabilities are fields on `workers`, not a separate capabilities table. Migrations are explicit through Alembic; application startup does not create the schema. The reviewed migration head is `0006`.
+Capabilities live on `workers`. Apply Alembic migration `0007` before starting the controller.
 
 The API uses JSON over HTTP. Define `W = /v1/workers/{worker_id}` and `A = W/attempts/{attempt_id}` for the table below.
 
 | Route | Authorization and behavior |
 | --- | --- |
-| `POST /v1/workers/register` | Unauthenticated registration; returns UUID and plaintext token once; only token hash persists. |
-| `GET /v1/workers` | Unauthenticated listing with effective health and ledger-derived capacity. |
+| `/v1/providers/*` | Account creation, login, sessions, single-use grants, private device inventory and credential revocation. |
+| `POST /v1/workers/enroll`, `POST W/link` | Enroll with a grant or link an unowned identity with both its worker credential and a grant. |
+| `POST /v1/workers/register`, `GET /v1/workers` | Anonymous registration and listing of unowned identities in lab mode only. |
 | `POST W/heartbeat` | Worker bearer token; updates reported state/resources/capabilities. Does not renew attempt leases. |
 | `POST W/claim` | Worker bearer token; assignment or HTTP 204. Continuous workers send the optional single-attempt guard. |
 | `POST W/reconcile` | Worker bearer token; bounded view of expected and supplied attempt IDs. |
@@ -226,7 +260,7 @@ SIGINT and SIGTERM stop the `run` loop and reclaim its active container. Local c
 
 | Boundary | Implemented protection | Remaining limitation |
 | --- | --- | --- |
-| Worker to controller | Random bearer token, SHA-256 hash at rest, constant-time comparison and assignment ownership checks | No requester accounts, registration control, token rotation or revocation workflow |
+| Worker to controller | Random bearer, credential revocation, private inventory and assignment ownership checks | No credential rotation, hardware attestation or requester accounts |
 | Workload to host | UID/GID 65532, no privileged mode, all capabilities dropped, no-new-privileges, no host binds/devices/namespaces, read-only root | Containers share the host kernel; this is not a hostile multi-tenant security guarantee |
 | Resource consumption | CPU quota, memory/swap policy, 64 PID limit, bounded tmpfs and timeout | Image acquisition/cache disk growth is not comprehensively quota-managed |
 | Network | Workload network mode `none`; engine socket is not exposed inside workload | Host/engine still needs controller/registry connectivity |
@@ -235,7 +269,8 @@ SIGINT and SIGTERM stop the `run` loop and reclaim its active container. Local c
 
 The writable workload locations `/tmp` and `/mesh/work` are each 16 MiB tmpfs with restrictive mount options; shared memory is configured to 16 MiB. Jobs cannot request arbitrary mounts or engine privileges. Commands are argument arrays; the platform does not implicitly invoke a shell. A requester may explicitly submit a shell executable inside the restricted container.
 
-Transport outside localhost requires HTTPS or an equivalently protected connection. HTTPS alone does not add authorization to the open job/inspection/registration APIs.
+Use HTTPS outside localhost. Account signup, job submission, inspection,
+cancellation and metrics still require a trusted network.
 
 ## 9. Design gaps and next decisions
 

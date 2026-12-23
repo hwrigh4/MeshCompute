@@ -38,11 +38,59 @@ The endpoint includes current worker/resource and job gauges plus scheduler, att
 
 The response is Prometheus text format, not JSON.
 
-## Workers
+## Provider accounts and enrollment
+
+Base path `/v1/providers`. Send the provider session in
+`Authorization: Bearer <session-token>` for all routes except register and
+login. A worker credential or enrollment token cannot authorize these requests.
+Successful responses use `Cache-Control: no-store`. Keep credentials out of
+URLs and logs. See [provider setup](providers.md) for command examples.
+
+| Method and path | Behavior |
+| --- | --- |
+| `POST /register` | JSON `username` and `password`. Returns 201 with `id`, normalized `username` and `created_at`. Duplicate names return 409. |
+| `POST /login` | Same fields. Returns 200 with `token` and `expires_at` for a 12-hour session. Invalid credentials return 401. |
+| `GET /me` | Returns the current account's public fields. |
+| `POST /logout` | Invalidate this session and return 204. |
+| `POST /enrollments` | No body. Returns 201 with `id`, `token` and `expires_at`. Tokens work once, for 10 minutes. |
+| `GET /enrollments` | Pending, unexpired IDs and expiry times. Token values are never repeated. |
+| `DELETE /enrollments/{id}` | Cancel an unused grant and return 204. Missing or foreign grants return 404. |
+| `GET /devices` | List only the current provider's workers, including revoked identities. |
+| `GET /devices/{id}` | Worker status, resources and capabilities plus `enrolled_at` and nullable `revoked_at`. |
+| `POST /devices/{id}/revoke` | Permanently invalidate the worker bearer. Returns the device in state `REVOKED`. Repeats preserve the original timestamp. |
+
+Usernames are case insensitive and match `[A-Za-z0-9][A-Za-z0-9_.-]{2,63}`.
+Passwords are 15–256 characters. Validation errors return 422. A busy password
+hasher returns 429. Device reads and revocation return 404 for missing or
+foreign IDs. Both lists support `limit` (1–1000, default 100) and nonnegative
+`offset` (default 0).
+
+### POST /v1/workers/enroll
+
+Send the **enrollment token** as the bearer. Use the name and agent version
+body shown below. HTTP 201 returns a worker UUID and its own bearer token once.
+The server derives the owner from the grant. Grant consumption and worker
+creation commit atomically. A replay, expired grant or invalid token returns
+401. Check the inventory after an ambiguous response.
+
+### POST /v1/workers/{worker_id}/link
+
+Send the existing **worker bearer** and the grant in
+`X-MeshCompute-Enrollment`, with no request body. HTTP 200 returns the existing
+identity without secrets. A worker that already has an owner returns 409.
+Both credentials must be valid. The worker UUID and bearer remain unchanged.
+
+Revocation makes every authenticated worker operation return 401, including
+renewal and result replay. Active allocations remain until ordinary recovery.
+Provider account access does not authorize worker operations.
+
+## Unowned development workers
 
 ### POST /v1/workers/register
 
-Registers a new worker identity.
+Registers an unowned lab worker. Both this route and `GET /v1/workers` return
+403 unless `MESHCOMPUTE_ALLOW_UNOWNED_WORKERS=true` is set on the controller.
+The loopback `make dev-controller` and `make dev-up` targets enable lab mode.
 
 Request:
 
@@ -59,7 +107,7 @@ The response contains the worker UUID and a one-time bearer token. The plaintext
 
 ### GET /v1/workers
 
-Lists workers.
+Lists only unowned workers. Use provider inventory for enrolled devices.
 
 Query parameters:
 
@@ -69,6 +117,8 @@ Query parameters:
 Each worker includes identity/state plus the latest resource, telemetry, executor, and container-engine information when a heartbeat has been received.
 
 Controller responses derive reserved/allocatable resources from the allocation ledger.
+
+## Worker operations
 
 ### POST /v1/workers/{worker_id}/heartbeat
 

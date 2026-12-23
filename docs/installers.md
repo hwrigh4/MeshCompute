@@ -1,4 +1,4 @@
-# Phase 12 worker installers
+# Worker installers and background services
 
 The unsigned development packages install the `mesh-service` launcher. The
 provider chooses a controller, guest and CPU/memory contribution before any
@@ -19,18 +19,21 @@ are still pending. Windows service and WSL2 execution need live validation.
 
 ## Install and enroll
 
-Use the provider's own login for every `mesh-service` command. The examples
-register a **new** worker and start it immediately. Use a trusted controller
-and HTTPS outside a local lab. Registration currently has no provider account
-or approval flow. The selected guest must be able to reach the controller.
+Use the provider's own OS login for every `mesh-service` command. First
+[create a provider account and request a single-use token](providers.md).
+The examples prompt for the token and start a new device immediately.
+The launcher uses HTTPS for enrollment outside loopback. The selected guest
+must be able to reach the same trusted controller.
 
-To attach an existing identity, replace `--register NAME` with `--id UUID`
+To install an existing identity, replace `--enroll NAME` with `--id UUID`
 and enter the bearer token at the hidden prompt. Non-interactive enrollment can
 read `MESHCOMPUTE_WORKER_TOKEN`. Clear it from your shell after use. Stop any
 foreground agent using this identity first. Retain the same worker ID, engine,
 guest user and provider state directory. Stored provider limits take precedence
 over initial values, including when the first command for an identity was
-`status`. Use `mesh-service resources` to change them.
+`status`. Use `mesh-service resources` to change them. To associate a previously
+unowned installation with an account run `mesh-service link`. Legacy
+`--register NAME` creates unowned workers only on opted-in lab controllers.
 
 ### Linux
 
@@ -41,7 +44,7 @@ Check that the selected engine socket is available at login.
 
 ```bash
 sudo apt install ./dist/meshcompute-worker_0.1.0_all.deb
-mesh-service install --register linux-worker --controller-url http://127.0.0.1:8000 \
+mesh-service install --enroll linux-worker --controller-url http://127.0.0.1:8000 \
   --engine podman --cpu 1 --memory 512
 mesh-service status
 ```
@@ -61,7 +64,7 @@ a controller on the Mac. The guest connects through its own route to the host.
 
 ```bash
 /usr/local/bin/mesh-service install --machine meshcompute-validation --start-machine \
-  --register mac-worker --registration-url http://127.0.0.1:8000 \
+  --enroll mac-worker --registration-url http://127.0.0.1:8000 \
   --controller-url http://host.containers.internal:8000 --cpu 1 --memory 512
 /usr/local/bin/mesh-service status
 ```
@@ -83,7 +86,7 @@ route to the same controller.
 
 ```powershell
 $service = "$env:LOCALAPPDATA\Programs\MeshCompute\mesh-service.cmd"
-& $service install --distro Ubuntu-24.04 --register windows-worker --controller-url https://controller.example.org --engine podman --cpu 1 --memory 512
+& $service install --distro Ubuntu-24.04 --enroll windows-worker --controller-url https://controller.example.org --engine podman --cpu 1 --memory 512
 & $service status
 ```
 
@@ -134,8 +137,8 @@ sudo pkgutil --forget org.meshcompute.worker
 ```
 
 Local uninstall preserves the shared guest runtime, Linux provider settings,
-container engines and controller history. The controller does not yet offer
-token revocation. A separately saved copy of the token remains valid.
+container engines and controller history. [Revoke the device](providers.md#revoke-a-worker)
+to invalidate separately saved copies of the worker credential.
 
 ## Build and verify
 

@@ -4,6 +4,8 @@ import sys
 
 CONTROLS = ('status', 'pause', 'resume', 'drain', 'resources', 'stop-all')
 AGENT_ACTIONS = ('reconcile', 'claim', 'work-once', 'run')
+# A supervised agent rejected by the controller needs operator intervention.
+REJECTED_EXIT = 78
 
 
 def parse_args(argv):

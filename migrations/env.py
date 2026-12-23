@@ -3,6 +3,7 @@ from alembic import context
 from controller.config import get_settings
 from controller.database import get_engine
 from controller.models.base import Base
+from controller.models.provider import Provider, ProviderSession, DeviceEnrollment  # noqa: F401
 from controller.models.worker import Worker  # noqa: F401 -- register model metadata
 from controller.models.job import Job  # noqa: F401 -- register model metadata
 from controller.models.job_attempt import JobAttempt  # noqa: F401

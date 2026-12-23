@@ -12,7 +12,7 @@ from unittest.mock import Mock, patch
 from uuid import uuid4
 from zipfile import ZipFile
 
-from worker.service import app, credentials, managers
+from worker.service import accounts, app, credentials, managers
 
 
 class ServiceTests(TestCase):
@@ -137,6 +137,48 @@ class ServiceTests(TestCase):
                 app.enroll('https://example.org', 'test')
         client.request.assert_called_once()
         client.getresponse.return_value.read.assert_not_called()
+
+    def test_one_time_enrollment_does_not_pass_grant_to_guest_or_disk(self):
+        args = self.install_args()
+        args[args.index('--register')] = '--enroll'
+        grant = 'single_use_token'
+        os.environ['MESHCOMPUTE_ENROLLMENT_TOKEN'] = grant
+
+        def runtime(*_):
+            self.assertNotIn(grant, os.environ.values())
+
+        with patch.object(app, 'runtime', side_effect=runtime), patch.object(app, 'prepare_machine'), \
+             patch.object(app.shutil, 'which', return_value='/usr/bin/podman'), \
+             patch.object(credentials, 'backend', return_value='keychain'), \
+             patch.object(credentials.Credential, 'save') as save, patch.object(managers, 'manage'), \
+             patch.object(accounts, 'request', return_value={'id': self.worker_id, 'token': self.secret}) as send:
+            app.run(app.arguments(args))
+        self.assertEqual(send.call_args.args[2], 'workers/enroll')
+        self.assertEqual(send.call_args.kwargs['bearer'], grant)
+        save.assert_called_once_with(self.secret.encode())
+        self.assertNotIn(grant, (self.directory / 'settings.json').read_text())
+
+    def test_provider_command_logs_out_after_error_without_local_service(self):
+        args = app.arguments(['provider', 'devices', '--username', 'alice',
+                              '--controller-url', 'https://example.org'])
+        with patch.object(accounts.sys.stdin, 'isatty', return_value=True), \
+             patch.object(accounts, 'getpass', return_value='a long private password'), \
+             patch.object(accounts, 'request', side_effect=[{'token': self.secret}, SystemExit(1), None]) as send:
+            with self.assertRaises(SystemExit):
+                app.run(args)
+            self.assertEqual([c.args[2] for c in send.call_args_list],
+                             ['providers/login', 'providers/devices', 'providers/logout'])
+            self.assertFalse(self.directory.exists())
+
+    def test_service_stays_stopped_after_permanent_rejection(self):
+        directory = app.service_directory('install')
+        with patch.object(app.host, 'launch', return_value=app.REJECTED_EXIT), \
+             patch.object(app.host, 'supervise', return_value=app.REJECTED_EXIT):
+            app.dispatch(directory, ['run'], token=self.secret.encode())
+        self.assertTrue((directory / 'stopped').exists())
+        with patch.object(app, 'dispatch') as dispatch:
+            app.background(directory, {}, Mock())
+            dispatch.assert_not_called()
 
     def test_secret_helpers_never_put_token_in_arguments(self):
         for store in ('libsecret', 'keychain', 'systemd'):

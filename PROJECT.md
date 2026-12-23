@@ -432,6 +432,7 @@ Initial worker states:
 - `DRAINING`
 - `PAUSED`
 - `OFFLINE`
+- `REVOKED`
 
 Meanings:
 
@@ -444,6 +445,9 @@ Meanings:
 **PAUSED** — worker is participating in control-plane communication but accepts no new work.
 
 **OFFLINE** — the controller has stopped receiving heartbeats.
+
+**REVOKED** — the owning provider permanently disabled this credential. Only
+the controller sets this state. Outstanding leases remain subject to expiry.
 
 Health and capacity are separate concepts.
 
@@ -1066,17 +1070,28 @@ Only after the end-to-end prototype works, add:
 - Support stop, restart, manual upgrade, local controls and uninstall. Preserve
   participation and contribution settings across upgrades.
 
+### Phase 13 — Provider accounts and device ownership
+
+- Authenticate providers with a username and password and issue expiring,
+  revocable sessions. Keep provider, enrollment and worker credentials separate.
+- Associate each enrolled worker UUID with one provider. Require a short-lived,
+  single-use grant for enrollment and the existing worker credential for linking.
+- Keep provider device lists and enrollment grants private to their owner.
+  Allow anonymous registration and listing of unowned workers only in the lab.
+- Serialize credential revocation with worker requests. Invalidate the bearer
+  immediately, preserve history and let active leases expire before retries.
+- Keep local stop-all and other local controls available after logout, loss
+  of connectivity or device revocation. The controller never needs host access.
+
 ### Later product phase — Provider web dashboard
 
 After the compute MVP is stable, build the provider-facing device fleet experience as a web application first. A native desktop client is optional later and should only be added if the web experience cannot satisfy important local-only workflows.
 
-The web dashboard requires a real provider/user identity model and device ownership/association. Keep this post-MVP so account/auth complexity does not block proving distributed compute.
+Build the web experience on the Phase 13 provider identity and device APIs.
 
 Build:
 
-- provider identity/account model
-- device-to-provider association
-- multi-device inventory
+- multi-device inventory display
 - online/offline/effective health display
 - resource contribution controls
 - pause/resume/drain/reclaim actions
@@ -1273,9 +1288,9 @@ A provider physically using a machine must always be able to reclaim it even if:
 - the network is unavailable
 - account authentication is broken
 
-The future provider account/device model must therefore complement, not replace, local controls. Browser sessions communicate only with the MeshCompute controller; browsers must not connect directly to provider devices.
-
-This feature will eventually require provider/user identity and secure association of worker identities with an account. Do not add that account system during the current MVP.
+The provider account model preserves local controls. Future browser sessions
+communicate only with the controller. Browsers must never connect directly
+to provider devices.
 
 ### Installer and updates
 
@@ -1303,7 +1318,7 @@ Platform packaging may eventually include:
 - Windows installer/service
 - macOS package/launch service
 
-Public distribution, signed updates, account linking and the provider web dashboard remain later product work.
+Public distribution, signed updates and the provider web dashboard remain later product work.
 
 ### Marketplace
 

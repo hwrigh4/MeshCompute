@@ -2,11 +2,12 @@ from datetime import datetime
 from decimal import Decimal
 from uuid import UUID, uuid4
 
-from sqlalchemy import DateTime, Enum, Float, Integer, String, func, select
+from sqlalchemy import CheckConstraint, DateTime, Enum, Float, ForeignKey, Integer, String, func, select
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column, column_property
 
 from controller.models.base import Base
+from controller.models.provider import Provider
 from controller.models.worker_allocation import WorkerAllocation
 from common.schemas.states import WorkerState
 from common.schemas.workers import ResourceSnapshot
@@ -14,10 +15,21 @@ from common.schemas.workers import ResourceSnapshot
 
 class Worker(Base):
     __tablename__ = "workers"
+    __table_args__ = (
+        CheckConstraint("(provider_id IS NULL) = (enrolled_at IS NULL)", name="ck_worker_enrollment"),
+        CheckConstraint(
+            "(revoked_at IS NULL AND token_hash IS NOT NULL AND state <> 'REVOKED') OR "
+            "(revoked_at IS NOT NULL AND token_hash IS NULL AND provider_id IS NOT NULL AND state = 'REVOKED')",
+            name="ck_worker_revocation",
+        ),
+    )
 
     id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
     name: Mapped[str] = mapped_column(String(128))
-    token_hash: Mapped[str] = mapped_column(String(64))
+    token_hash: Mapped[str | None] = mapped_column(String(64))
+    provider_id: Mapped[UUID | None] = mapped_column(ForeignKey(Provider.id), index=True)
+    enrolled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     agent_version: Mapped[str] = mapped_column(String(64))
     # Registration alone does not establish worker health.
     state: Mapped[WorkerState] = mapped_column(

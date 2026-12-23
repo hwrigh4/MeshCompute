@@ -131,6 +131,9 @@ jobs:
           .venv/bin/mesh-worker doctor
           make "examples-build-$MESHCOMPUTE_WORKER_CONTAINER_ENGINE"
 
+      - name: Provider accounts, enrollment and live credential revocation
+        run: MESHCOMPUTE_LAB_URL=http://127.0.0.1:8006 make test-accounts-live
+
       - name: Podman CLI and resource limits
         if: matrix.engine == 'podman'
         run: make examples-run-podman check-container-limits
@@ -138,6 +141,7 @@ jobs:
       - name: Scheduler concurrency and one-shot execution
         env:
           MESHCOMPUTE_LAB_URL: http://127.0.0.1:8000
+          MESHCOMPUTE_ALLOW_UNOWNED_WORKERS: 'true'
         run: |
           .venv/bin/python -m uvicorn controller.main:app --host 127.0.0.1 --port 8000 --no-access-log &
           controller_pid=$!

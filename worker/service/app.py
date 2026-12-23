@@ -18,8 +18,8 @@ from uuid import UUID
 import zipfile
 
 from worker import host
-from worker.main import CONTROLS
-from worker.service import credentials, managers
+from worker.main import CONTROLS, REJECTED_EXIT
+from worker.service import accounts, credentials, managers
 
 
 def service_dir():
@@ -61,30 +61,23 @@ def endpoint(value):
     return value.rstrip('/')
 
 
-def enroll(url, name):
-    # Registration is non-idempotent. Never redirect, log the body or retry.
-    parsed = urlsplit(endpoint(url))
-    connection = http.client.HTTPSConnection if parsed.scheme == 'https' else http.client.HTTPConnection
-    client = connection(parsed.hostname, parsed.port, timeout=15)
-    try:
-        client.request('POST', parsed.path.rstrip('/') + '/v1/workers/register',
-                       json.dumps({'name': name, 'agent_version': '0.1.0'}),
-                       {'Content-Type': 'application/json'})
-        response = client.getresponse()
-        if response.status != 201:
-            raise SystemExit(f'Worker registration failed (HTTP {response.status}).')
-        worker = json.loads(response.read(16384))
-        return str(UUID(worker['id'])), credentials.validate(worker['token'].encode('ascii'))
-    finally:
-        client.close()
+def enroll(url, name, grant=None):
+    path = 'workers/enroll' if grant is not None else 'workers/register'
+    worker = accounts.request(endpoint(url), 'POST', path, 201, bearer=grant,
+                              payload={'name': name, 'agent_version': '0.1.0'})
+    return str(UUID(worker['id'])), credentials.validate(worker['token'].encode('ascii'))
 
 
 def arguments(argv):
     parser = argparse.ArgumentParser(prog='mesh-service', description='Manage your MeshCompute background worker.')
     sub = parser.add_subparsers(dest='action', required=True)
+    accounts.add_commands(sub.add_parser('provider', help='Manage your account and devices'), endpoint)
+    link = sub.add_parser('link', help='Link this existing worker using a one-time enrollment token')
+    link.add_argument('--registration-url', type=endpoint, help='Same controller as seen from this host')
     install = sub.add_parser('install', help='Enroll, enable at login and start a worker')
     identity = install.add_mutually_exclusive_group(required=True)
-    identity.add_argument('--register', metavar='NAME', help='Register once with the controller')
+    identity.add_argument('--enroll', metavar='NAME', help='Enroll a new device using a one-time token')
+    identity.add_argument('--register', metavar='NAME', help='Register an unowned development lab worker')
     identity.add_argument('--id', type=UUID, help='Existing worker ID. Supply the token via environment or prompt.')
     install.add_argument('--controller-url', required=True, type=endpoint, help='Controller URL as seen from Linux')
     install.add_argument('--registration-url', type=endpoint, help='Optional controller URL as seen from this host')
@@ -164,6 +157,13 @@ def dispatch(directory, argv, *, token=None):
                             stop_requested=stopped)
     else:
         rc = host.launch(sys.platform, action, argv, stop_requested=stopped)
+    if rc == REJECTED_EXIT and action == 'run':
+        # Native managers restart failures. Keep a revoked worker stopped even
+        # across logins, leaving local reclamation and uninstall available.
+        (directory / 'stopped').touch()
+        print('Controller rejected this worker. Check its credential and enrollment before restarting.',
+              file=sys.stderr)
+        return
     if rc:
         raise SystemExit(rc)
 
@@ -178,7 +178,7 @@ def atomic_write(path, data):
         Path(tmp.name).unlink(missing_ok=True)
 
 
-def install(directory, args, token):
+def install(directory, args, token, enrollment):
     if (directory / 'settings.json').exists():
         raise SystemExit('A service is already installed. Use upgrade, resources or uninstall.')
     if args.id and not token:
@@ -187,6 +187,10 @@ def install(directory, args, token):
         token = getpass('Existing worker token: ')
     if args.id:
         secret = credentials.validate(token.encode('ascii'))
+    if args.enroll is not None:
+        enrollment = accounts.enrollment_token(enrollment)
+    elif enrollment is not None:
+        raise SystemExit('Use --enroll with MESHCOMPUTE_ENROLLMENT_TOKEN.')
     settings = dict(controller_url=args.controller_url, cpu_limit=args.cpu, memory_limit_mb=args.memory,
                     container_engine=args.engine, store=credentials.backend())
     for key in ('PODMAN_SOCKET', 'DOCKER_SOCKET', 'STATE_DIR'):
@@ -206,7 +210,8 @@ def install(directory, args, token):
     if args.id:
         worker_id = str(args.id)
     else:
-        worker_id, secret = enroll(args.registration_url or args.controller_url, args.register)
+        worker_id, secret = enroll(args.registration_url or args.controller_url, args.enroll or args.register,
+                                   enrollment if args.enroll is not None else None)
     settings['id'] = worker_id
     vault = credentials.Credential(directory, settings['store'], worker_id)
     vault.save(secret)
@@ -295,6 +300,9 @@ def run(args):
         raise SystemExit('Run mesh-service as the provider, without sudo.')
     os.umask(0o077)
     token = os.environ.pop(host.PREFIX + 'TOKEN', None)
+    enrollment = os.environ.pop('MESHCOMPUTE_ENROLLMENT_TOKEN', None)
+    if args.action == 'provider':
+        return accounts.manage(args)
     directory = service_directory(args.action)
     if args.action == 'uninstall':
         return uninstall(directory)
@@ -302,13 +310,20 @@ def run(args):
         with process_lock(directory / 'service.lock') as acquired:
             if not acquired:
                 raise SystemExit('A worker or enrollment is already active.')
-            install(directory, args, token)
+            install(directory, args, token, enrollment)
     config = directory / 'settings.json'
     if not config.is_file():
         raise SystemExit('Service enrollment incomplete. Run mesh-service install --help.')
     settings = json.loads(config.read_bytes())
     configure(settings)
     vault = credentials.Credential(directory, settings['store'], settings['id'])
+    if args.action == 'link':
+        grant = accounts.enrollment_token(enrollment)
+        url = args.registration_url or endpoint(settings['controller_url'])
+        accounts.request(url, 'POST', f"workers/{UUID(settings['id'])}/link", 200,
+                         bearer=vault.load().decode('ascii'), enrollment=grant)
+        print('Linked worker', settings['id'])
+        return
     if args.action == '_run':
         return background(directory, settings, vault)
     was_stopped = (directory / 'stopped').exists()

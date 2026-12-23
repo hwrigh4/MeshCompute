@@ -96,6 +96,7 @@ class DatabaseState:
                         FROM worker_allocations GROUP BY worker_id
                     ), current AS (
                         SELECT CASE
+                            WHEN revoked_at IS NOT NULL THEN 'REVOKED'
                             WHEN last_heartbeat IS NULL THEN 'REGISTERING'
                             WHEN last_heartbeat < transaction_timestamp()-interval '30 seconds' THEN 'OFFLINE'
                             WHEN last_heartbeat <= transaction_timestamp()-interval '15 seconds' THEN 'DEGRADED'
@@ -126,7 +127,7 @@ class DatabaseState:
             ('worker_memory_allocatable_bytes', 'Sum of per-worker unreserved bytes, floored at zero; not eligibility.'),
         )]
         values = {row[0]: row[1:] for row in workers}
-        for state in ('REGISTERING', 'HEALTHY', 'DEGRADED', 'PAUSED', 'DRAINING', 'OFFLINE'):
+        for state in ('REGISTERING', 'HEALTHY', 'DEGRADED', 'PAUSED', 'DRAINING', 'OFFLINE', 'REVOKED'):
             for family, value in zip(families, values.get(state, [0] * len(families))):
                 family.add_metric([state], value or 0)
         yield from families

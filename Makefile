@@ -13,7 +13,7 @@ dev-migrate:
 	$(PYTHON) -m alembic upgrade head
 
 dev-controller: dev-migrate
-	$(PYTHON) -m uvicorn controller.main:app --host 127.0.0.1 --port $(CONTROLLER_PORT)
+	MESHCOMPUTE_ALLOW_UNOWNED_WORKERS=true $(PYTHON) -m uvicorn controller.main:app --host 127.0.0.1 --port $(CONTROLLER_PORT)
 
 # Controller stays in the foreground. Ctrl-C stops it; the DB keeps its volume.
 dev-up:
@@ -134,6 +134,13 @@ test-host-unit:
 
 test-service-unit:
 	$(PYTHON) -m unittest local_test.test_service
+
+.PHONY: test-accounts test-accounts-live
+test-accounts:
+	$(PYTHON) -m local_test.accounts
+
+test-accounts-live:
+	$(PYTHON) -m local_test.accounts --live
 
 installer-linux installer-macos installer-windows installer-portable:
 	$(PYTHON) installers/build.py $(patsubst installer-%,%,$@)
