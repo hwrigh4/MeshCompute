@@ -1,7 +1,9 @@
 import asyncio
+from contextlib import aclosing
 import logging
 import platform
 from importlib.metadata import version
+from time import time
 
 import httpx
 import psutil
@@ -11,6 +13,7 @@ from common.schemas.states import WorkerState
 from common.schemas.workers import WorkerHeartbeat
 from worker.config import WorkerSettings
 from worker.agent.backoff import RetryDelay
+from worker.agent.controls import RemoteControls
 from worker.executors.base import Executor
 from worker.resources.detection import detect_resources
 from worker.preemption.control import ControlStore
@@ -72,7 +75,7 @@ async def _heartbeats(settings, executor, ready, reconnect, *, continuous=False)
     store = ControlStore(settings)
     psutil.cpu_percent(interval=None)  # Prime the utilization sample.
     agent_version = version("meshcompute")
-    async with httpx.AsyncClient(
+    async with aclosing(RemoteControls(store, continuous)) as controls, httpx.AsyncClient(
         base_url=str(settings.controller_url).rstrip("/") + "/",
         headers={"Authorization": f"Bearer {settings.token.get_secret_value()}"},
         timeout=5, trust_env=False, follow_redirects=False,
@@ -90,11 +93,14 @@ async def _heartbeats(settings, executor, ready, reconnect, *, continuous=False)
                     cpu_architecture=platform.machine(),
                     resources=resources, telemetry=telemetry, executors=capabilities.executors,
                     container_engines=capabilities.container_engines,
+                    **controls.outgoing(state, resources),
                 )
+                sent_at = time()
                 response = await client.post(
-                    f"v1/workers/{settings.id}/heartbeat", json=payload.model_dump(mode="json"),
+                    f"v1/workers/{settings.id}/heartbeat", json=payload.model_dump(mode="json", exclude_none=True),
                 )
                 response.raise_for_status()
+                controls.receive(response, payload.control, sent_at)
                 event(logger, "heartbeat.confirmed", level=logging.DEBUG, worker_id=settings.id, state=payload.state)
                 if disconnected:
                     event(logger, "controller.reconnected", worker_id=settings.id)

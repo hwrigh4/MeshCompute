@@ -4,6 +4,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator
 
+from common.schemas.controls import ControlRecord, ControlSnapshot
 from common.schemas.workers import WorkerStatus
 
 Password = Annotated[SecretStr, Field(min_length=15, max_length=256)]
@@ -51,3 +52,5 @@ class EnrollmentGrant(PendingEnrollment):
 class DeviceView(WorkerStatus):
     enrolled_at: datetime
     revoked_at: datetime | None
+    control: ControlSnapshot | None
+    last_control: ControlRecord | None

@@ -45,6 +45,8 @@ class Worker(Base):
     executors: Mapped[dict] = mapped_column(JSONB, default=dict, server_default="{}")
     container_engines: Mapped[dict | None] = mapped_column(JSONB)
     telemetry: Mapped[dict | None] = mapped_column(JSONB)
+    control: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
+    last_control: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )

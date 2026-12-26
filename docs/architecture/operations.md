@@ -1,6 +1,6 @@
 # MeshCompute Operations Runbook
 
-Version 1.0 · 5 October 2026 · Implementation snapshot `f77645a5bc2ea6b5e456bd1b8bd99957db30d4a4`
+The companion PDF records the Phase 8 snapshot. This guide includes Phase 15 remote controls.
 
 ## 1. Operating scope
 
@@ -11,8 +11,6 @@ the unowned development lab mode enabled by `make dev-up`.
 This runbook covers the Linux local lab with a FastAPI controller, PostgreSQL in Podman or Docker Compose, and Linux worker processes.
 
 Run commands from the MeshCompute repository root. Examples use `podman-compose`; if your working setup uses the Compose plugin, use `COMPOSE='podman compose'`. Docker users can use `COMPOSE='docker compose'`, with the Docker-specific engine and image targets. Do not mix engines accidentally: their image stores can differ.
-
-The commands below were checked against source, not executed against your lab during this documentation task. They assume the pinned revision or a compatible later revision. Review changes before applying them to a newer checkout.
 
 ## 2. Start the local environment
 
@@ -62,7 +60,7 @@ alembic check
 ```
 
 Check that health returns `{"status":"ok"}` and verify the migration head
-`0007` separately. Health checks database connectivity only. Use
+`0008` separately. Health checks database connectivity only. Use
 `http://127.0.0.1:8000/docs` for API inspection.
 
 ### Build example images explicitly
@@ -154,6 +152,11 @@ Success means job and attempt are `SUCCEEDED`, exit code is 0, output is inspect
 A diagnostic claim normally expires after 30 seconds and becomes `LOST`; it consumes an attempt and may requeue the job. Avoid using it as a harmless queue-inspection command.
 
 ## 5. Provider controls and cancellation
+
+For enrolled continuous workers, open a device in the
+[provider dashboard](../providers.md#remote-controls). Check the worker's
+confirmation before relying on a change. Use local commands to release
+a local hold, raise the contribution ceiling or reclaim work immediately.
 
 Use the same worker ID, local user, engine configuration and state directory as the agent. Local controls work without the worker bearer token.
 
@@ -328,7 +331,7 @@ Restart with `make dev-up`, confirm database/schema health, restore the intended
 
 ## 10. Current deployment boundary and references
 
-This revision is suited to a trusted local lab. Requester submission, inspection, cancellation and registration lack account-level authorization. There is no production service installer, remote provider dashboard, Prometheus endpoint, managed artifact storage, or validated cloud deployment configuration in the reviewed tree.
+This revision is suited to a trusted lab. The provider dashboard requires a session. Requester submission, inspection, cancellation and Prometheus metrics remain open to clients with controller access. Installers are unsigned development builds.
 
 Before a cloud pilot, decide how to restrict controller access and authenticate requesters, terminate TLS, protect PostgreSQL, store/rotate credentials, back up and restore state, supervise services, collect logs/metrics, and manage image/disk growth. This is proposed operational work, not existing functionality. Keep the worker's outbound-only connection model and local resource authority intact.
 

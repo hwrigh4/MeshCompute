@@ -59,7 +59,8 @@ URLs and logs. See [provider setup](providers.md) for command examples.
 | `GET /enrollments` | Pending, unexpired IDs and expiry times. Token values are never repeated. |
 | `DELETE /enrollments/{id}` | Cancel an unused grant and return 204. Missing or foreign grants return 404. |
 | `GET /devices` | List only the current provider's workers, including revoked identities. |
-| `GET /devices/{id}` | Worker status, resources and capabilities plus `enrolled_at` and nullable `revoked_at`. |
+| `GET /devices/{id}` | Worker status, resources and capabilities plus `enrolled_at`, `revoked_at`, `control` and `last_control`. |
+| `POST /devices/{id}/controls` | Request a change for one owned worker. HTTP 202 returns the pending request. |
 | `POST /devices/{id}/revoke` | Permanently invalidate the worker bearer. Returns the device in state `REVOKED`. Repeats preserve the original timestamp. |
 
 Usernames are case insensitive and match `[A-Za-z0-9][A-Za-z0-9_.-]{2,63}`.
@@ -83,6 +84,43 @@ on authenticated calls. A missing or mismatched ID returns 401 so a stale
 tab cannot act on a different account. Explicit Authorization takes
 precedence over a cookie. Logout and password changes clear the caller's
 cookie when using browser authentication.
+
+### POST /v1/providers/devices/{id}/controls
+
+Use a provider session. Read the device first. A non-null `control` contains
+an opaque UUID `version`, a boolean `local_hold` and the allowed maximums
+`cpu_limit` and `memory_limit_mb`. Send the version from that view. For
+`pause`, `resume`, `drain` and `stop-all` send only `version` and `action`.
+For `resources`, include both numeric limits.
+
+```json
+{
+  "version": "f9ceebeb-4b24-491c-9871-6133cc9a6b7f",
+  "action": "resources",
+  "cpu": 1.5,
+  "memory_mb": 2048
+}
+```
+
+CPU must be finite and nonnegative. Memory must be a nonnegative integer
+in MiB. A local hold blocks remote pause, drain and resume. A missing or
+foreign device returns 404. Invalid payloads return 422. HTTP 409 means
+the version changed, another request is in progress, local policy forbids
+the change, or the device is unavailable, unsupported or revoked.
+
+HTTP 202 returns the request with `id`, `requested_at`, `expires_at` and
+`status`. Read `last_control` in the device list or detail and match its
+`id`. Only the latest request is retained. Never auto-retry a lost response.
+
+| Status | Meaning |
+| --- | --- |
+| `PENDING` | Waiting for a compatible heartbeat for up to 30 seconds. |
+| `SENT` | Issued once in a heartbeat response. The acknowledgement deadline is 90 seconds from issue. |
+| `APPLIED` | Worker confirmed the change. Stop-all also requires local cleanup confirmation. |
+| `REJECTED` | Policy, worker state or availability changed before application. |
+| `FAILED` | Worker could not finish the action. Check the device for partial effects. |
+| `EXPIRED` | The delivery deadline passed without dispatch. |
+| `UNCONFIRMED` | Dispatch occurred but the result is unknown. A late matching result can still update the latest record. |
 
 ### POST /v1/workers/enroll
 
@@ -181,6 +219,15 @@ Representative request:
 
 Worker-reported reserved fields are not the controller allocation authority.
 
+An enrolled continuous worker can include `control` with its local maximums,
+hold and version. The version changes on restart and local settings changes.
+The response includes nullable `control_request`. For a matching `SENT`
+request the worker checks its local policy and revision under lock, then
+reports `control_result` with that request's `id` and `status` of `APPLIED`,
+`REJECTED` or `FAILED` on a subsequent heartbeat. An unmatched result is
+ignored. Omitting `control` disables new requests. A heartbeat never renews
+an attempt lease.
+
 ### POST /v1/workers/{worker_id}/claim
 
 Worker-authenticated.
@@ -196,7 +243,7 @@ keeps the resource-based claim behavior.
 Returns:
 
 - HTTP 200 with a `WorkAssignment`
-- HTTP 204 when no work is available, the worker is ineligible, or the
+- HTTP 204 when no work is available, a control is pending or sent, the worker is ineligible, or the
   single-attempt guard finds existing work
 
 Representative response:

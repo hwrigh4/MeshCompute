@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 import io
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from time import time
 from unittest import IsolatedAsyncioTestCase
 from unittest.mock import AsyncMock, Mock, patch
 from uuid import uuid4
@@ -14,7 +15,9 @@ import httpx
 
 from common.schemas.assignments import WorkAssignment
 from common.schemas.attempts import AttemptResult, AttemptView
+from common.schemas.controls import ControlRecord
 from worker.agent.claim import ClaimFailed, ClaimRejected, claim_once
+from worker.agent.controls import RemoteControls
 from worker.agent.execution import CleanupUnconfirmed, ReportingFailed, execute_leased, poll_work, report, work_once
 from worker.config import WorkerSettings
 from worker.preemption.control import ControlStore, LiveAttempt, command
@@ -182,6 +185,45 @@ class ContinuousWorkerTests(IsolatedAsyncioTestCase):
         reduced = self.store.update('resources', .5, 127)
         self.assertFalse(legacy.blocked(reduced))
         self.assertTrue(live.blocked(reduced))
+
+    async def test_remote_requests_cannot_override_local_intent_or_replay(self):
+        controls = RemoteControls(self.store, continuous=True)
+        hardware = Mock(cpu_physical=2, memory_physical_mb=1024)
+        snapshot = controls.outgoing(self.store.read(), hardware)["control"]
+        now = datetime.now(timezone.utc)
+        request = ControlRecord(id=uuid4(), version=snapshot.version, action="pause",
+                                requested_at=now, expires_at=now, status="SENT")
+        async with self.store.command_lock():
+            result = await controls.apply(request, snapshot, 0, time())
+            self.assertEqual(result.status, "REJECTED")
+        self.assertEqual((await controls.apply(request, snapshot, 0, time() - 10)).status, "REJECTED")
+        self.assertEqual((await controls.apply(request, snapshot, 0, time())).status, "APPLIED")
+        self.assertEqual((await controls.apply(request, snapshot, 0, time())).status, "REJECTED")
+        paused = controls.outgoing(self.store.read(), hardware)["control"]
+        self.assertFalse(paused.local_hold)
+        self.assertNotEqual(paused.version, snapshot.version)
+        resume = request.model_copy(update=dict(action="resume", version=paused.version, id=uuid4()))
+        self.store.update("pause")  # Local pause races an already delivered resume.
+        self.assertEqual((await controls.apply(resume, paused, 1, time())).status, "REJECTED")
+        held = controls.outgoing(self.store.read(), hardware)["control"]
+        self.assertTrue(held.local_hold)
+        self.assertFalse(resume.model_copy(update=dict(version=held.version)).permitted(held))
+        self.assertFalse(self.store.read().accepts_work)
+
+    async def test_remote_limits_preserve_local_ceiling_across_restart(self):
+        from worker.preemption.control import LocalOverride
+        self.store.update("resources", .25, 100, expected_revision=0)
+        state = ControlStore(self.settings).read()
+        self.assertEqual(state.local_limits, (1, 256))
+        self.assertTrue(LiveAttempt(self.settings, self.assignment, 0, continuous=True).blocked(state))
+        with self.assertRaises(LocalOverride):
+            self.store.update("resources", 1, 257, expected_revision=1)
+        restored = self.store.update("resources", 1, 256, expected_revision=1)
+        self.assertEqual(restored.cpu, 1)
+        self.store.update("resources", 0, 0)
+        with self.assertRaises(LocalOverride):
+            self.store.update("resources", .5, 128, expected_revision=3)
+        self.assertFalse(self.store.read().accepts_work)
 
     async def test_shutdown_cleans_before_reporting_preemption(self):
         await self.assert_shutdown_cleanup(stop_first=False)

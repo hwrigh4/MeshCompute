@@ -34,7 +34,7 @@ async def exercise(api, legacy, original):
             headers["Authorization"] = "Bearer " + token
         r = await api.request(method, "/v1/" + path, headers=headers, json=payload)
         assert r.status_code == expected, (method, path, r.status_code, expected)
-        if expected in (200, 201) and (path.startswith("providers/") or path == "workers/enroll"):
+        if expected in (200, 201, 202) and (path.startswith("providers/") or path == "workers/enroll"):
             assert r.headers.get("cache-control") == "no-store"
         return r.json() if r.content else None
 
@@ -120,12 +120,18 @@ async def exercise(api, legacy, original):
     job = await call("POST", "jobs", 201, payload=dict(
         name="lease", runtime="container", image="localhost/sample:dev", command=["true"],
         resources=dict(cpu=0.5, memory_mb=128), timeout_seconds=60, max_attempts=2))
+    await controls(api, call, device, path, a, b, credential)
     assignment = await call("POST", path + "/claim", 200, credential)
     attempt = path + "/attempts/" + assignment["attempt_id"]
     start = dict(container_engine="podman")
     await call("POST", attempt + "/start", 200, credential, start)
     await call("POST", attempt + "/renew", 200, credential)
+    snapshot = (await call("GET", device, 200, a))["control"]
+    stop = dict(version=snapshot["version"], action="stop-all")
+    await call("POST", device + "/controls", 202, a, stop)
     revoked = await call("POST", device + "/revoke", 200, a)
+    assert revoked["control"] is None and revoked["last_control"]["status"] == "REJECTED"
+    await call("POST", device + "/controls", 409, a, stop)
     assert revoked["state"] == "REVOKED" and revoked["resources"]["cpu_reserved"] == .5
     assert revoked["resources"]["cpu_allocatable"] == 0
     assert (await call("POST", device + "/revoke", 200, a))["revoked_at"] == revoked["revoked_at"]
@@ -158,11 +164,68 @@ async def exercise(api, legacy, original):
     print("PASS provider session logout and expiry")
 
 
+async def controls(api, call, device, path, owner, other, credential):
+    route = device + "/controls"
+    snapshot = dict(version=str(uuid4()), local_hold=False, cpu_limit=1, memory_limit_mb=256)
+    pause = dict(action="pause", version=snapshot["version"])
+
+    async def heartbeat(**fields):
+        return await call("POST", path + "/heartbeat", 200, credential,
+                          dict(HEARTBEAT, control=snapshot) | fields)
+
+    async def current():
+        return (await call("GET", device, 200, owner))["last_control"]
+
+    await call("POST", route, 409, owner, pause)  # Legacy heartbeat.
+    await heartbeat()
+    await call("POST", route, 404, other, pause)
+    await call("POST", route, 401, credential, pause)
+    for body in (dict(action="shell"), dict(cpu=1), dict(action="resources", cpu=1),
+                 dict(action="resources", cpu=-1, memory_mb=256), dict(extra="unexpected")):
+        await call("POST", route, 422, owner, pause | body)
+    await call("POST", route, 409, owner, dict(pause, version=str(uuid4())))
+    await call("POST", route, 409, owner, dict(pause, action="resources", cpu=2, memory_mb=256))
+    responses = await asyncio.gather(*(api.post("/v1/" + route, json=pause,
+        headers={"Authorization": "Bearer " + owner}) for _ in range(2)))
+    assert sorted(r.status_code for r in responses) == [202, 409]
+    assert (await current())["status"] == "PENDING"
+    await call("POST", path + "/claim", 204, credential)
+    snapshot.update(version=str(uuid4()), local_hold=True)
+    assert not (await heartbeat(state="PAUSED"))["control_request"]
+    assert (await current())["status"] == "REJECTED"
+    await call("POST", route, 409, owner, dict(action="resume", version=snapshot["version"]))
+    snapshot.update(version=str(uuid4()), local_hold=False)
+    await heartbeat()
+    body = dict(action="resources", cpu=.5, memory_mb=128, version=snapshot["version"])
+    request = await call("POST", route, 202, owner, body)
+    delivered = (await heartbeat())["control_request"]
+    assert delivered["id"] == request["id"] and delivered["status"] == "SENT"
+    assert not (await heartbeat(control_result=dict(id=str(uuid4()), status="APPLIED")))["control_request"]
+    assert (await current())["status"] == "SENT"
+    await call("POST", path + "/claim", 204, credential)
+    with get_engine().begin() as db:
+        db.execute(text("""UPDATE workers SET
+            last_control=jsonb_set(last_control, '{expires_at}', to_jsonb(clock_timestamp()-interval '1 second'))
+            WHERE id=:id"""), {"id": device.split("/")[-1]})
+    assert (await current())["status"] == "UNCONFIRMED"
+    await heartbeat(control_result=dict(id=request["id"], status="FAILED"))
+    assert (await current())["status"] == "FAILED"
+    await call("POST", route, 202, owner, body)
+    with get_engine().begin() as db:
+        db.execute(text("""UPDATE workers SET last_heartbeat=clock_timestamp()-interval '1 minute',
+            last_control=jsonb_set(last_control, '{expires_at}', to_jsonb(clock_timestamp()-interval '1 second'))
+            WHERE id=:id"""), {"id": device.split("/")[-1]})
+    assert (await current())["status"] == "EXPIRED"
+    await call("POST", route, 409, owner, body)
+    assert not (await heartbeat())["control_request"]
+    print("PASS owner controls, local override, expiry, single delivery, acknowledgement and concurrency")
+
+
 async def dashboard(api):
     home = await api.get("/")
     assert home.status_code == 200 and home.content == (await api.get("/dashboard")).content
     assert "frame-ancestors 'none'" in home.headers["content-security-policy"]
-    for asset in ("console.js", "fleet.js", "chart.js", "console.css", "mark.svg", "network.svg"):
+    for asset in ("console.js", "controls.js", "fleet.js", "chart.js", "console.css", "mark.svg", "network.svg"):
         assert (await api.get("/dashboard/assets/" + asset)).status_code == 200
 
     base = "/v1/providers"
@@ -244,6 +307,34 @@ def live_revocation():
         first, second = enroll("first"), enroll("second")
         process = h.spawn(first, action="run")
         until(lambda: worker(h, first)["state"] == "HEALTHY", "Missing enrolled heartbeat")
+        path = f"/v1/providers/devices/{first['id']}"
+
+        def device():
+            return lab.request("GET", path, headers=owner).json()
+
+        def remote(action, **limits):
+            payload = dict(version=device()["control"]["version"], action=action, **limits)
+            record = lab.request("POST", path + "/controls", headers=owner, json=payload).json()
+            assert record["status"] == "PENDING"
+            until(lambda: device()["last_control"]["status"] == "APPLIED", f"{action} not applied", 25)
+            assert device()["last_control"]["id"] == record["id"]
+
+        remote("pause")
+        assert control(h, first, "status")["participation"] == "PAUSED"
+        remote("resume")
+        job = h.submit("remote-stop", seconds=45)
+        active = running(h, job)
+        remote("drain")
+        assert h.reserved(active) and device()["state"] == "DRAINING"
+        remote("stop-all")
+        until(lambda: h.attempt(job)["state"] == "PREEMPTED", "Remote stop did not preempt")
+        assert not h.reserved(active) and device()["state"] == "PAUSED"
+        assert h.api.get(f"/containers/meshcompute-{active['id']}/json").status_code == 404
+        remote("resources", cpu=.75, memory_mb=192)
+        assert device()["resources"]["cpu_contributed"] == .75
+        remote("resume")
+        until(lambda: h.job(job)["state"] == "SUCCEEDED", "Remote resume did not restart work", 65)
+        print(f"PASS live {h.actual} dashboard controls, confirmed cleanup and retry")
         job = h.submit("revoke-running", seconds=15)
         active = running(h, job)
         h.orphans.add(active["id"])

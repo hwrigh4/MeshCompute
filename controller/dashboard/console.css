@@ -167,6 +167,25 @@ dt, dd { padding: 7px 0; border-bottom: 1px solid #edf0f6; margin: 0 }
 dt { color: var(--muted) }
 dd { text-align: right; font-weight: 500 }
 dd .badge { display: inline-block }
+dialog:has(.device-view) { width: min(845px, 94vw) }
+.device-view { display: grid; grid-template-columns: minmax(0, 4fr) minmax(0, 6fr); gap: 24px }
+.device-info dl { margin-top: 0 }
+.device-info p { font-size: 13px }
+.controls { background: var(--wash); border: 1px solid var(--line); border-radius: 14px; padding: 18px; align-self: start }
+.controls h3 { font-size: 16px; letter-spacing: -.02em; margin: 0 0 6px }
+.controls button { width: 100%; gap: 6px; margin-top: 12px }
+.controls button svg { width: 16px; height: 16px }
+.controls p, .outcome { font-size: 13px }
+.controls strong { display: block; margin-bottom: 3px; font-weight: 600 }
+.controls > div + div { border-top: 1px solid var(--line); padding-top: 15px; margin-top: 16px }
+.participation-actions, .limits { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px }
+.limits { margin-bottom: 20px }
+.outcome { margin-top: 16px }
+.outcome small { font-size: 12px; margin-top: 0 }
+#content .outcome strong { color: #965603 }
+#content .outcome.APPLIED strong { color: #047754 }
+#content .outcome.FAILED strong, #content .outcome.REJECTED strong { color: #af263b }
+#content .outcome.SENT strong, #content .outcome.PENDING strong { color: var(--primary) }
 #notice { position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); padding: 12px 19px; color: white; background: var(--ink); border-radius: 11px; font-size: 14px }
 @media (max-width: 930px) {
   header .wrap { gap: 3% }
@@ -228,5 +247,8 @@ dd .badge { display: inline-block }
   .credential { gap: 10px }
   .credential div { flex-basis: 100% }
   dialog { padding: 20px }
+  .device-view { grid-template-columns: minmax(0, 1fr); gap: 14px }
+  .controls { padding: 15px }
+  .limits input { font-size: 16px }
 }
 @media (prefers-reduced-motion: reduce) { #update:disabled svg { animation: none } }

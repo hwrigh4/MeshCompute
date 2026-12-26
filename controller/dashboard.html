@@ -23,6 +23,10 @@
     <symbol id="ram" viewBox="0 0 24 24"><path d="M2 6h20v11H2zM6 10v3m4-3v3m4-3v3m4-3v3M6 17v2m4-2v2m4-2v2m4-2v2"/></symbol>
     <symbol id="arrow" viewBox="0 0 24 24"><path d="M4 12h16m-6-6 6 6-6 6"/></symbol>
     <symbol id="right" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
+    <symbol id="pause" viewBox="0 0 24 24"><path d="M8 5v14m8-14v14" stroke-width="3"/></symbol>
+    <symbol id="resume" viewBox="0 0 24 24"><path d="M6 4v16l13-8Z"/></symbol>
+    <symbol id="drain" viewBox="0 0 24 24"><path d="M4 5h16M7 10h10m-7 5h4m-2 0v5"/></symbol>
+    <symbol id="stop-all" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="2"/></symbol>
     <symbol id="search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="7"/><path d="m16 16 5 5"/></symbol>
     <symbol id="copy" viewBox="0 0 24 24"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M15 5V4a1 1 0 0 0-1-1H5q-2 0-2 2v9a1 1 0 0 0 1 1h1"/></symbol>
   </svg>
@@ -166,6 +170,22 @@
     <p id="dialog-error" role="alert" class="error"></p>
     <div class="buttons"></div>
   </dialog>
+  <template id="limit-fields">
+    <form id="limit-form" method="post">
+      <p>Set how much capacity <strong></strong> can contribute. The maximums are set on the device.</p>
+      <div class="limits">
+        <div><label for="cpu-limit">CPU (vCPU)</label>
+          <input id="cpu-limit" type="number" inputmode="decimal" required min="0" step="any" aria-describedby="cpu-max">
+          <small id="cpu-max"></small>
+        </div>
+        <div><label for="memory-limit">Memory (MiB)</label>
+          <input id="memory-limit" type="number" inputmode="numeric" required min="0" step="1" aria-describedby="memory-max">
+          <small id="memory-max"></small>
+        </div>
+      </div>
+      <p>Lowering a limit below the job’s reservation interrupts it. Setting either limit to zero prevents new work.</p>
+    </form>
+  </template>
   <template id="password-fields">
     <form id="password-form" method="post">
       <p>This signs you out everywhere. Enrolled devices and unused enrollment tokens stay active.</p>

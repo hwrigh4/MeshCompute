@@ -9,10 +9,11 @@ from common.logging import event
 from common.auth.tokens import issue_token
 from common.schemas.assignments import ClaimRequest, WorkAssignment
 from common.schemas.workers import (
-    RegisteredWorker, WorkerRegistration, WorkerView, WorkerHeartbeat, WorkerStatus,
+    HeartbeatResponse, RegisteredWorker, WorkerRegistration, WorkerView, WorkerHeartbeat, WorkerStatus,
 )
 from controller.api.auth import Bearer, DatabaseSession, authenticated_worker, consume_enrollment, unauthorized
 from controller.config import get_settings
+from controller.services.controls import exchange_control
 from controller.services.lease_policy import controller_now
 from controller.services.worker_health import worker_status
 from controller.models.worker import Worker
@@ -86,16 +87,19 @@ def list_workers(
     return [worker_status(worker, now) for worker in workers]
 
 
-@router.post("/{worker_id}/heartbeat", response_model=WorkerStatus)
+@router.post("/{worker_id}/heartbeat", response_model=HeartbeatResponse)
 def heartbeat(
     payload: WorkerHeartbeat,
     worker: Annotated[Worker, Depends(authenticated_worker)],
     session: DatabaseSession,
-) -> WorkerStatus:
+    response: Response,
+) -> HeartbeatResponse:
     # Authentication already holds the worker row lock through commit.
     old_state = worker.state
+    now = controller_now(session)
+    request = exchange_control(worker, payload, now)
     worker.agent_version = payload.agent_version
-    worker.last_heartbeat = datetime.now(timezone.utc)
+    worker.last_heartbeat = now
     worker.state = payload.state
     worker.cpu_architecture = payload.cpu_architecture
     for field in (
@@ -106,11 +110,13 @@ def heartbeat(
     worker.executors = payload.executors.model_dump()
     worker.container_engines = payload.container_engines.model_dump() if payload.container_engines else None
     worker.telemetry = payload.telemetry.model_dump()
+    session.flush()
+    result = HeartbeatResponse(**worker_status(worker, now).model_dump(), control_request=request)
     session.commit()
-    session.refresh(worker)
-    if old_state != worker.state:
-        event(logging.getLogger(__name__), "worker.state_changed", worker_id=worker.id, state=worker.state)
-    return worker_status(worker, datetime.now(timezone.utc))
+    response.headers["Cache-Control"] = "no-store"
+    if old_state != payload.state:
+        event(logging.getLogger(__name__), "worker.state_changed", worker_id=result.id, state=payload.state)
+    return result
 
 
 @router.post("/{worker_id}/claim", response_model=WorkAssignment, responses={204: {"description": "No work"}})

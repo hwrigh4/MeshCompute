@@ -5,8 +5,9 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from common.schemas.states import WorkerState
+from common.schemas.controls import ControlRecord, ControlResult, ControlSnapshot
 from common.schemas.reconciliation import MAX_ATTEMPTS
+from common.schemas.states import WorkerState
 
 
 class WorkerRegistration(BaseModel):
@@ -98,10 +99,15 @@ class WorkerHeartbeat(BaseModel):
     telemetry: Telemetry
     executors: ExecutorCapabilities
     active_attempt_ids: list[UUID] = Field(default_factory=list, max_length=MAX_ATTEMPTS)
+    control: ControlSnapshot | None = None
+    control_result: ControlResult | None = None
     container_engines: ContainerEngines | None = None
 
     @model_validator(mode="after")
-    def validate_container_engines(self):
+    def validate_capabilities(self):
+        if self.control and (self.control.cpu_limit > self.resources.cpu_physical
+                             or self.control.memory_limit_mb > self.resources.memory_physical_mb):
+            raise ValueError("Remote limits exceed physical capacity")
         if self.container_engines is not None:
             if self.executors.container != any(self.container_engines.model_dump().values()):
                 raise ValueError("Container capability must match usable container engines")
@@ -115,3 +121,7 @@ class WorkerStatus(WorkerView):
     telemetry: Telemetry | None
     executors: ExecutorCapabilities
     container_engines: ContainerEngines | None
+
+
+class HeartbeatResponse(WorkerStatus):
+    control_request: ControlRecord | None = None

@@ -1,4 +1,5 @@
 import {clearChart} from "./chart.js";
+import {controlPanel} from "./controls.js";
 import {$, credentials, date, details, el, icon, inventory, summarize} from "./fleet.js";
 
 const dialog = $("dialog");
@@ -224,6 +225,7 @@ async function refresh() {
     $("#sync").className = "";
     $("#outage").textContent = devices ? `Showing data from ${date(sampleTime)}. Retrying automatically.`
       : "Can’t load your devices. Retrying automatically.";
+    if (inspected) showDevice(inspected);
   } finally {
     if (poll === controller) {
       poll = null;
@@ -277,16 +279,67 @@ dialog.oncancel = event => {
 function showDevice(id) {
   const device = devices.find(d => d.id === id);
   if (!device) return closeDialog();
+  const focused = document.activeElement?.dataset.control;
   inspected = id;
-  const data = details(device, sampleTime);
-  if (dialog.open) {
-    $("#content").replaceChildren(...data);
+  const data = el("div", null, "device-view");
+  const info = el("section", null, "device-info");
+  info.append(...details(device, sampleTime));
+  data.append(controlPanel(device, now(), failures > 0, action => {
+    if (action === "resources") editLimits(device);
+    else if (action === "stop-all") confirmStop(device);
+    else sendControl(device, action);
+  }), info);
+  if ($("#content .device-view")) {
+    $("#content").replaceChildren(data);
     if (device.revoked_at) $(".buttons .danger")?.remove();
+    if (focused) dialog.querySelector(`[data-control="${focused}"]`)?.focus({preventScroll: true});
     return;
   }
   const buttons = [button("Done", closeDialog)];
   if (!device.revoked_at) buttons.unshift(button("Revoke credential", () => confirmRevoke(id), "danger"));
-  openDialog(device.name, data, ...buttons);
+  openDialog(device.name, [data], ...buttons);
+}
+
+function sendControl(device, action, limits = {}) {
+  $("#dialog-error").textContent = "";
+  change(`devices/${device.id}/controls`, "POST", result => {
+    const current = devices.find(d => d.id === device.id);
+    if (current) current.last_control = result;
+    showDevice(device.id);
+  }, {action, version: device.control.version, ...limits});
+}
+
+function confirmStop(device) {
+  inspected = null;
+  const warning = el("p");
+  warning.append("Interrupt all MeshCompute work on ", el("strong", device.name), " and pause participation?");
+  openDialog("Stop all work?", [
+    warning, el("small", device.id),
+    el("p", "Interrupted jobs may retry elsewhere. For immediate reclamation, run stop-all on the device."),
+  ], button("Cancel", () => showDevice(device.id)), button("Stop all work", () => sendControl(device, "stop-all"), "danger"));
+}
+
+function editLimits(device) {
+  // Keep the initial version for the full edit. A local change invalidates the form.
+  inspected = null;
+  const form = $("#limit-fields").content.firstElementChild.cloneNode(true);
+  form.querySelector("strong").textContent = device.name;
+  const cpu = form.querySelector("#cpu-limit");
+  const memory = form.querySelector("#memory-limit");
+  cpu.value = device.resources.cpu_contributed;
+  cpu.max = device.control.cpu_limit;
+  memory.value = device.resources.memory_contributed_mb;
+  memory.max = device.control.memory_limit_mb;
+  form.querySelector("#cpu-max").textContent = "Maximum " + cpu.max + " vCPU";
+  form.querySelector("#memory-max").textContent = "Maximum " + memory.max + " MiB";
+  form.onsubmit = event => {
+    event.preventDefault();
+    sendControl(device, "resources", {cpu: cpu.valueAsNumber, memory_mb: memory.valueAsNumber});
+  };
+  const save = button("Apply limits", null, "primary");
+  save.setAttribute("form", form.id);
+  openDialog("Edit contribution limits", [form], button("Cancel", () => showDevice(device.id)), save);
+  cpu.focus();
 }
 
 // A write may commit even if its response is lost. Never replay it automatically.
@@ -294,7 +347,8 @@ async function change(path, method, complete, body) {
   if (writing) return;
   stopPolling();
   writing = true;
-  dialog.querySelectorAll("button").forEach(b => b.disabled = true);
+  const enabled = dialog.querySelectorAll("button:enabled");
+  enabled.forEach(b => b.disabled = true);
   const account = owner;
   try {
     const result = await request(path, method, body);
@@ -302,6 +356,15 @@ async function change(path, method, complete, body) {
   } catch (e) {
     if (owner !== account) return;
     if (e.status === 401) return signedOut("Your session ended or changed. Sign in again.");
+    if (path.endsWith("/controls")) {
+      showDevice(path.split("/")[1]);
+      $("#dialog-error").textContent = e.status === 409
+        ? "Request declined. Check the latest device state and local limits."
+        : e.status === 422 ? "Check the CPU and memory limits."
+        : "Request unconfirmed. Check the last request and device state before retrying.";
+      $("#dialog-error").scrollIntoView({block: "nearest"});
+      return;
+    }
     if (path === "password") {
       $("#dialog-error").textContent = e.status === 403 ? "Check your current password."
         : e.status === 422 ? "Choose a different password of 15–256 characters."
@@ -315,7 +378,7 @@ async function change(path, method, complete, body) {
       : "Could not confirm the change. Check Credentials before retrying.");
   } finally {
     writing = false;
-    dialog.querySelectorAll("button").forEach(b => b.disabled = false);
+    enabled.forEach(b => b.disabled = false);
     refresh();
   }
 }

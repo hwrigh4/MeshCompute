@@ -2,6 +2,7 @@
 import asyncio
 import secrets
 import socket
+from uuid import uuid4
 
 import httpx
 from playwright.async_api import async_playwright, expect
@@ -53,15 +54,49 @@ async def smoke(page, url, heartbeat):
                                  json=dict(name="browser <b>worker</b>", agent_version="0.1.0"))).raise_for_status().json()
         path = f"/v1/workers/{worker['id']}/heartbeat"
         auth = {"Authorization": "Bearer " + worker["token"]}
-        (await api.post(path, headers=auth, json=heartbeat)).raise_for_status()
+        policy = dict(version=str(uuid4()), local_hold=False, cpu_limit=1, memory_limit_mb=256)
+
+        async def beat(**fields):
+            body = dict(heartbeat, control=policy) | fields
+            return (await api.post(path, headers=auth, json=body)).raise_for_status().json()["control_request"]
+
+        assert await beat() is None
         await expect(page.locator("dialog")).not_to_be_visible(timeout=12000)
         await expect(page.locator(".name strong")).to_have_text(worker["name"], timeout=12000)
         await expect(page.locator("#ram-usage")).to_have_text("50%")
         await page.click("#devices-list button")
         await expect(page.locator("dialog")).to_contain_text("Allocatable")
-        await page.keyboard.press("Escape")
+        await page.click('[data-control="pause"]')
+        await expect(page.locator(".outcome")).to_contain_text("Waiting for worker")
+        await expect(page.locator('[data-control="pause"]')).to_be_disabled()
+        pause = await beat()
+        assert pause["action"] == "pause"
+        policy["version"] = str(uuid4())
+        assert not await beat(state="PAUSED", control_result=dict(id=pause["id"], status="APPLIED"))
+        await expect(page.locator(".outcome")).to_contain_text("Applied", timeout=12000)
+        await expect(page.locator('[data-control="resume"]')).to_be_enabled()
         await page.set_viewport_size({"width": 390, "height": 844})
-        assert await page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        assert await page.evaluate("""document.documentElement.scrollWidth <= innerWidth &&
+            document.querySelector("dialog").scrollWidth <= document.querySelector("dialog").clientWidth""")
+        await page.click('[data-control="stop-all"]')
+        await expect(page.locator("dialog")).to_contain_text("Stop all work?")
+        await page.get_by_role("button", name="Cancel", exact=True).click()
+        assert not await beat(state="PAUSED")
+        await page.click('[data-control="resources"]')
+        await page.fill("#cpu-limit", "1.5")
+        assert not await page.locator("#limit-form").evaluate("form => form.checkValidity()")
+        await page.fill("#cpu-limit", "0.5")
+        await page.fill("#memory-limit", "128")
+        await page.click("dialog .primary")
+        await expect(page.locator(".outcome")).to_contain_text("Waiting for worker")
+        limits = await beat(state="PAUSED")
+        assert (limits["action"], limits["cpu"], limits["memory_mb"]) == ("resources", .5, 128)
+        policy.update(version=str(uuid4()), local_hold=True)
+        await beat(state="PAUSED", control_result=dict(id=limits["id"], status="REJECTED"))
+        await expect(page.locator(".controls")).to_contain_text("locked locally", timeout=12000)
+        await expect(page.locator('[data-control="resume"]')).to_have_count(0)
+        await page.keyboard.press("Escape")
+        print("PASS dashboard pause, acknowledgement, stop confirmation, mobile limits and local override")
         await page.click('nav a[href="#credentials"]')
         await page.click("#keys button")
         await page.click("dialog .danger")

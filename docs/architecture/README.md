@@ -1,6 +1,6 @@
 # MeshCompute at a glance
 
-Implementation baseline: [`f77645a`](https://github.com/hwrigh4/MeshCompute/tree/f77645a5bc2ea6b5e456bd1b8bd99957db30d4a4) · 5 October 2026
+The PDFs capture the [Phase 8 baseline](https://github.com/hwrigh4/MeshCompute/tree/f77645a5bc2ea6b5e456bd1b8bd99957db30d4a4). The Markdown guides cover changes through Phase 15.
 
 MeshCompute runs non-sensitive container jobs on provider-owned Linux machines. Providers choose how much CPU and memory to contribute and can reclaim their resources. A central controller tracks assignments and retries interrupted work.
 
@@ -11,7 +11,7 @@ MeshCompute runs non-sensitive container jobs on provider-owned Linux machines. 
 | [Architecture guide](architecture.md) | Components, data model, job lifecycle, leases, security and design gaps | [PDF](pdf/MeshCompute-Architecture.pdf) |
 | [Operations runbook](operations.md) | Setup, execution, provider controls, inspection, troubleshooting and testing | [PDF](pdf/MeshCompute-Operations.pdf) |
 
-[`PROJECT.md`](../../PROJECT.md) defines the intended design. These guides describe the implementation at the baseline above and explicitly identify differences.
+[`PROJECT.md`](../../PROJECT.md) defines the intended design.
 
 ## How it fits together
 
@@ -38,12 +38,13 @@ flowchart TB
 
     R -->|Submit job; check result| C
     W -->|Request work; send heartbeats and results| C
-    C -.->|Return assignment and lease| W
+    B["Provider dashboard"] -->|Request a change| C
+    C -.->|Return assignment, lease or control request| W
 ```
 
 **Read this as two areas:** the control plane decides who may run a job and records its state; the provider's machine runs the actual workload. The dashed arrow is a response to a worker request. Workers initiate every controller connection, including lease renewals; the controller needs no inbound access to provider machines.
 
-The provider's controls stay local and can reclaim resources even when the controller is unavailable. One provider machine is shown; each additional machine runs its own worker and container engine. These are logical boundaries—in the local lab, the controller, database and worker can all run on the same host.
+The provider can [request changes in the dashboard](../providers.md#remote-controls) and reclaim resources locally even when the controller is unavailable. Each provider machine runs its own worker and container engine. In the local lab, the controller, database and worker can all run on the same host.
 
 1. A requester submits an image, command, CPU/memory request and timeout.
 2. A healthy worker asks for work; the controller atomically reserves capacity for the oldest compatible fitting queued job.

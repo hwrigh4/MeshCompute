@@ -2,7 +2,7 @@
 
 The companion PDF records the Phase 8 snapshot at `f77645a`. This Markdown
 guide includes continuous execution, observability, desktop hosts, native
-background services, provider ownership and the Phase 14 web dashboard.
+background services, provider ownership and the Phase 15 dashboard controls.
 
 ## 1. Purpose and scope
 
@@ -31,14 +31,14 @@ flowchart TD
 | Component | Responsibility | Main source |
 | --- | --- | --- |
 | FastAPI controller | Worker/job APIs, authenticated attempt mutations, recovery task | `controller/main.py`, `controller/api/` |
-| Provider dashboard | Login, private inventory, resource monitoring and credential management | `controller/dashboard.html`, `controller/dashboard/` |
+| Provider dashboard | Login, private inventory, monitoring, control requests and credential management | `controller/dashboard.html`, `controller/dashboard/` |
 | Claim scheduler | Select oldest fitting queued job; reserve resources atomically | `controller/scheduler/claims.py` |
 | PostgreSQL | Durable job/attempt state, worker identities, reservation ledger, lease deadlines | `controller/models/` |
 | Host CLI | Select the Linux environment, pass command settings and supervise the guest | `worker/main.py`, `worker/host.py`, `worker/guest.py` |
 | Background service | Enroll a provider, store the credential, supervise login startup and route local controls | `worker/service/`, `installers/` |
 | Worker agent | Reconcile, heartbeat, claim, renew, execute and report | `worker/agent/` |
 | Container executor | Engine selection, image acquisition, isolation policy, output and cleanup | `worker/executors/` |
-| Provider controls | Local participation settings and stop-all, independent of controller availability | `worker/preemption/control.py` |
+| Provider controls | Local settings and reclaim, with optional requests on outbound heartbeats | `worker/preemption/control.py`, `worker/agent/controls.py`, `controller/services/controls.py` |
 | Local lab | Repeatable runtime, assignment, execution and recovery checks | `local_test/`, `Makefile` |
 
 The controller does not push commands to workers or connect to their container engines. Workers do not access PostgreSQL. Workload network access is disabled, but the host engine can contact a registry to acquire an image. No message broker, object store, Kubernetes cluster, or peer-to-peer discovery service is present.
@@ -134,6 +134,28 @@ to the mean. Offline and revoked identities contribute no telemetry. Only
 healthy devices contribute to the overview capacity figures. The per-device
 view retains outstanding reservations even after revocation.
 
+### Remote provider requests
+
+The authenticated owner submits a [versioned control request](../api.md#post-v1providersdevicesidcontrols).
+The controller holds the same worker row lock used for heartbeats, claims
+and revocation. It stores the latest request and advertised control policy
+on that row. New claims wait while a request is pending or awaiting a
+result. Existing leases, allocations and reported state remain independent.
+
+Only an updated continuous worker using HTTPS or loopback advertises
+support. Each running agent generates a fresh version when its local
+revision changes. The controller dispatches a request once, on a matching
+fresh heartbeat. The worker rejects a response older than five seconds
+and rechecks the local revision under the provider state lock. A local
+command in progress takes priority. Stop-all cleanup runs independently
+of heartbeats and renewals. Only a matching worker result can confirm
+success. An ambiguous delivery times out without automatic replay.
+
+The worker persists the local contribution ceilings separately from any
+remote reduction. Only a local command can release a local participation
+hold or increase those ceilings. Remote changes use the existing local
+preemption and cleanup paths. No inbound worker port is required.
+
 ### Assignment and capacity
 
 Three authorities have different responsibilities: the provider controls actual local resources; PostgreSQL controls assignment and reservation records; a lease controls whether a worker may continue an attempt. Local container removal and controller allocation release are separate events.
@@ -174,13 +196,13 @@ erDiagram
 | `job_attempts` | Job/worker foreign keys, unique `(job_id, attempt_number)`, engine, lease deadline, outcome, timestamps and bounded output tails. Active attempts must have a lease deadline. |
 | `worker_allocations` | Attempt ID is the primary key, allowing at most one allocation per attempt; worker foreign key and positive finite CPU/memory reservations. |
 
-Capabilities live on `workers`. Apply Alembic migration `0007` before starting the controller.
+Capabilities live on `workers`. Apply Alembic migration `0008` before starting the controller.
 
 The API uses JSON over HTTP. Define `W = /v1/workers/{worker_id}` and `A = W/attempts/{attempt_id}` for the table below.
 
 | Route | Authorization and behavior |
 | --- | --- |
-| `/v1/providers/*` | Account creation, login, sessions, single-use grants, private device inventory and credential revocation. |
+| `/v1/providers/*` | Account creation, login, sessions, single-use grants, private device inventory, control requests and credential revocation. |
 | `POST /v1/workers/enroll`, `POST W/link` | Enroll with a grant or link an unowned identity with both its worker credential and a grant. |
 | `POST /v1/workers/register`, `GET /v1/workers` | Anonymous registration and listing of unowned identities in lab mode only. |
 | `POST W/heartbeat` | Worker bearer token; updates reported state/resources/capabilities. Does not renew attempt leases. |

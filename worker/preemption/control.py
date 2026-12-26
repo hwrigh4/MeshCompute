@@ -16,10 +16,15 @@ import httpx
 from pydantic import BaseModel, ConfigDict, Field
 
 from common.logging import event
+from common.schemas.controls import ControlSnapshot
 
 
 class ControlError(RuntimeError):
     pass
+
+
+class LocalOverride(ControlError):
+    """A local command or changed policy takes priority over the dashboard."""
 
 
 class ProviderState(BaseModel):
@@ -29,6 +34,26 @@ class ProviderState(BaseModel):
     memory_mb: int = Field(ge=0)
     revision: int = Field(default=0, ge=0)
     stop_sequence: int = Field(default=0, ge=0)
+    remote_hold: bool = False
+    # Retain the provider's local maximum while a remote reduction is in force.
+    local_cpu: float | None = Field(default=None, ge=0)
+    local_memory_mb: int | None = Field(default=None, ge=0)
+
+    @property
+    def local_hold(self):
+        return self.participation != 'HEALTHY' and not self.remote_hold
+
+    @property
+    def local_limits(self):
+        cpu = self.cpu if self.local_cpu is None else self.local_cpu
+        memory = self.memory_mb if self.local_memory_mb is None else self.local_memory_mb
+        return cpu, memory
+
+    def snapshot(self, version, resources):
+        cpu, memory = self.local_limits
+        return ControlSnapshot(version=version, local_hold=self.local_hold,
+                               cpu_limit=min(cpu, resources.cpu_physical),
+                               memory_limit_mb=min(memory, resources.memory_physical_mb))
 
     @property
     def accepts_work(self):
@@ -69,7 +94,7 @@ class ControlStore:
             os.close(fd)
 
     @asynccontextmanager
-    async def command_lock(self):
+    async def command_lock(self, *, remote=False):
         # Resume must wait for a concurrent stop-all's local cleanup to finish.
         fd = self.open('command.lock', os.O_CREAT | os.O_RDWR)
         try:
@@ -79,6 +104,8 @@ class ControlStore:
                         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
                         break
                     except BlockingIOError:
+                        if remote:
+                            raise LocalOverride('Local control in progress') from None
                         await asyncio.sleep(.1)
             yield
         finally:
@@ -98,7 +125,7 @@ class ControlStore:
         fd, name = tempfile.mkstemp(dir=self.directory)
         try:
             with os.fdopen(fd, 'w') as target:
-                target.write(state.model_dump_json())
+                target.write(state.model_dump_json(exclude_defaults=True))
                 target.flush()
                 os.fsync(target.fileno())
             os.replace(name, self.directory / 'provider.json')
@@ -110,15 +137,27 @@ class ControlStore:
         finally:
             Path(name).unlink(missing_ok=True)
 
-    def update(self, action, cpu=None, memory=None):
+    def update(self, action, cpu=None, memory=None, *, expected_revision=None):
         with self.lock():
             state = self.read()
+            remote = expected_revision is not None
+            if remote and state.revision != expected_revision:
+                raise LocalOverride('Provider state changed')
             values = state.model_dump()
             if action in ('pause', 'resume', 'drain', 'stop-all'):
+                if remote and state.local_hold and action != 'stop-all':
+                    raise LocalOverride('Participation is held locally')
                 values['participation'] = {'pause': 'PAUSED', 'resume': 'HEALTHY', 'drain': 'DRAINING', 'stop-all': 'PAUSED'}[action]
+                values['remote_hold'] = remote and not state.local_hold and action != 'resume'
             if action == 'stop-all':
                 values['stop_sequence'] += 1
             if action == 'resources':
+                if remote:
+                    values['local_cpu'], values['local_memory_mb'] = state.local_limits
+                    if cpu > values['local_cpu'] or memory > values['local_memory_mb']:
+                        raise LocalOverride('Contribution exceeds local limits')
+                else:
+                    values.update(local_cpu=None, local_memory_mb=None)
                 values.update(cpu=cpu, memory_mb=memory)
             values['revision'] += 1
             state = ProviderState.model_validate(values)
@@ -230,15 +269,18 @@ async def live_status(settings):
 async def command(settings, action, cpu=None, memory=None):
     store = ControlStore(settings)
     if action == 'status':
-        return await _command(settings, store, action, cpu, memory)
+        return await apply_command(settings, store, action, cpu, memory)
     async with store.command_lock():
-        return await _command(settings, store, action, cpu, memory)
+        return await apply_command(settings, store, action, cpu, memory)
 
 
-async def _command(settings, store, action, cpu, memory):
+async def apply_command(settings, store, action, cpu, memory, *, expected_revision=None):
+    """The caller holds command_lock for mutations. Only remote actions pass a revision."""
     # Publish PAUSED and advance the stop sequence before looking for a live
     # session. In-flight claims must see the fence even if they have no socket yet.
-    state = store.read() if action == 'status' else store.update(action, cpu, memory)
+    state = store.read() if action == 'status' else store.update(
+        action, cpu, memory, expected_revision=expected_revision,
+    )
     connection = None
     if action == 'stop-all':
         try:
@@ -268,8 +310,9 @@ async def _command(settings, store, action, cpu, memory):
         from worker.agent.reconciliation import reclaim_local
         await reclaim_local(settings)
         event(logging.getLogger(__name__), 'provider.local_reclaim_confirmed', worker_id=settings.id, action=action)
-        print('Participation PAUSED; live local attempt cleaned or no live execution session. '
-              'Explicitly worker-labeled containers reclaimed; controller release is separate.')
+        if expected_revision is None:
+            print('Participation PAUSED; live local attempt cleaned or no live execution session. '
+                  'Explicitly worker-labeled containers reclaimed; controller release is separate.')
     elif action == 'status':
         reachable = False
         try:
@@ -280,6 +323,6 @@ async def _command(settings, store, action, cpu, memory):
         print(json.dumps({'worker_id': str(settings.id), **state.model_dump(),
                           'configured_engine': settings.container_engine, 'controller_reachable': reachable,
                           'active_local_session': await live_status(settings)}, indent=2))
-    else:
+    elif expected_revision is None:
         print(f'Local {state.participation}: {state.cpu} CPU / {state.memory_mb} MiB. '
               'Live heartbeat will advertise changes.')

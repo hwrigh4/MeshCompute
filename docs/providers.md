@@ -7,8 +7,9 @@ be shared by several identities. Revoking a device disables that UUID.
 ## Prepare the controller and launcher
 
 Back up PostgreSQL and stop old controllers before running `alembic upgrade head`.
-Migration `0007` preserves existing credentials, jobs and allocations. Old
-workers continue to run unowned and can be linked once. Run the new controller
+Revision `0008` adds remote control state to each worker and preserves existing
+credentials, jobs and allocations. Upgrade the controller before the workers.
+Existing unowned workers can be linked once. Run the new controller
 on a trusted network. Use HTTPS outside a loopback lab. Job and attempt APIs
 and metrics are still open, and anyone who can reach signup can create an
 account. This deployment is intended for trusted participants.
@@ -50,7 +51,43 @@ cookie. If you change accounts in another tab, reload the old tab.
   resources. A dash in the usage columns means no fresh reading.
 - During a controller outage, the console labels the last successful update
   and backs off to one retry per minute. Use **Refresh** to check sooner.
-  Pause, resume, drain, limits and stop-all remain [local commands](installers.md#operate-and-remove).
+  The [local commands](installers.md#operate-and-remove) remain available offline.
+
+### Remote controls
+
+Open a device in **Overview** or **Devices**. Verify its name and worker ID.
+The enrolled worker must be running the updated background service or
+`mesh-worker run`, using HTTPS or loopback. Older agents, heartbeat-only
+agents and `work-once` do not accept requests. The console waits for a
+heartbeat less than 15 seconds old before offering controls.
+
+| Action | Effect on this device |
+| --- | --- |
+| **Pause** | Stop taking new jobs. An admitted job can finish. |
+| **Drain** | Finish the current job and stay in the draining state until resumed. |
+| **Resume** | Allow new work when the runtime is healthy and both limits are positive. |
+| **Edit limits** | Set both logical CPUs (fractions allowed) and whole MiB. A job that no longer fits is preempted. Zero for either limit blocks new jobs. |
+| **Stop all** | After confirmation, pause and reclaim this worker's workloads. Interrupted jobs can retry under their existing retry policy. |
+
+**Local choices take priority.** A local pause, drain or stop-all requires
+`mesh-service resume` on the device. Dashboard changes can lower or restore
+the contribution up to the locally authorized limits and physical capacity.
+Use `mesh-service resources --cpu 2 --memory 2048` locally to set both the
+current contribution and its maximum to 2 vCPU and 2048 MiB. For a foreground
+worker use `mesh-worker` in place of `mesh-service`. Changes survive restarts.
+
+The device panel shows the most recent request and when it was made.
+**Waiting for worker** means the controller accepted it. **Awaiting
+confirmation** means the controller sent it in a heartbeat response.
+**Applied** means the worker confirmed the action. For stop-all this
+includes local cleanup. The controller releases reservations separately
+through attempt reporting or lease expiry.
+
+If settings change during a request, refresh and check the device before
+trying again. An expired request was never sent. An unconfirmed request
+may have taken effect. Check the device locally after a failure or an
+uncertain result. For immediate reclamation, run `mesh-service stop-all`
+on the device, even if the controller is offline.
 
 ### Manage credentials
 

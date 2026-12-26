@@ -3,7 +3,7 @@
 For macOS and Windows, start with [Phase 11 worker hosts](#phase-11-worker-hosts).
 The [Phase 12 guide](installers.md) covers building native packages and testing
 the installed background service.
-The [provider guide](providers.md) covers accounts, the Phase 14 dashboard,
+The [provider guide](providers.md) covers accounts, dashboard controls,
 enrollment and revocation.
 
 Use a separate database for disposable lab identities. Direct controller
@@ -1232,7 +1232,7 @@ Linux engine. Run `make test-service-unit` to check the native launcher.
 
 Use the same disposable loopback PostgreSQL setup as `make test-accounts`.
 That target now checks dashboard assets, cookie restrictions, stale account
-IDs and concurrent password changes. No new migration is required.
+IDs and concurrent password changes. The test schema migrates to head.
 
 For a browser test, install Google Chrome and add Playwright to your test
 environment. The application itself has no browser automation dependency.
@@ -1253,6 +1253,23 @@ and [dashboard guide](providers.md#provider-dashboard). Leave the tab visible,
 pause a disposable enrolled worker locally, and check the difference between
 usage and available capacity. Stop the controller briefly to see the stale
 data notice. Restart it and confirm automatic reconnection.
+
+## Phase 15 remote control checks
+
+The existing test commands cover the new protocol. Use a disposable
+loopback database as above. The account tests apply migration `0008`
+inside their temporary schema.
+
+| Command | Checks |
+| --- | --- |
+| `make test-continuous-unit` | Local limits across restart, local pause racing remote resume, stale responses and repeated requests |
+| `make test-accounts` | Owner isolation, request validation, claim blocking, revocation, expiry, conflicting requests and matching acknowledgements |
+| `make test-dashboard` | Chrome desktop and mobile controls, pending and applied states, stop confirmation, limit validation and local override |
+| `make test-accounts-live` | Linux continuous agent, all five remote actions, live container cleanup, reservation release and retry |
+
+The live test needs the same engine, images and free port as the
+[enrollment test](#phase-13-accounts-and-enrollment-tests). It also checks
+that revocation still permits local cleanup and eventual recovery elsewhere.
 
 ## Phase 10 Linux CI
 

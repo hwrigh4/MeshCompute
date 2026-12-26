@@ -1096,9 +1096,20 @@ Only after the end-to-end prototype works, add:
 - The browser communicates only with the controller. Local provider controls
   remain authoritative and available independently of dashboard access.
 
-Future remote contribution changes and pause, resume, drain and reclaim
-requests require an authenticated worker-side protocol that preserves local
-authority. A native desktop client remains optional.
+### Phase 15 — Remote provider controls
+
+- Let the signed-in owner request pause, resume, drain, CPU and memory
+  changes, or stop-all for an enrolled continuous worker. Require a fresh
+  heartbeat and explicit confirmation before stopping all work.
+- Carry one outstanding request on the worker's outbound authenticated
+  heartbeat. Show the worker's acknowledgement separately from submission.
+  Expire undelivered requests and never replay an uncertain delivery.
+- Bind requests to the running worker and its current local settings. A
+  local pause, drain or stop requires a local resume. Dashboard limits
+  cannot exceed the contribution authorized on the device.
+- Use the local control and cleanup paths. Hold new claims while a request
+  is pending. Preserve lease renewal, preemption, recovery and accounting.
+  Local controls always work independently of the dashboard and controller.
 
 ### Later product phase — Production distribution and updater
 
@@ -1247,7 +1258,8 @@ Local user activity always wins.
 
 ### Provider web dashboard and device fleet
 
-Longer term, a provider should be able to manage all of their registered MeshCompute devices from one web dashboard. Start with a browser-based control plane rather than a native client application.
+Phases 14 and 15 provide a browser dashboard with live monitoring, enrollment,
+credential management and remote controls. A native desktop client remains optional.
 
 Conceptually:
 
@@ -1265,21 +1277,12 @@ Conceptually:
        12 GB          0 GB           32 GB
 ```
 
-The provider web dashboard should eventually support:
+Possible later extensions
 
-- list all devices registered to the provider
-- show current effective state and last-seen time
-- show contributed and allocatable CPU, memory, and eventually GPU
-- show basic utilization/health telemetry
-- request pause/resume
-- request drain
-- change contributed CPU/memory/GPU limits
-- request cancellation of individual workloads
-- request stop-all / reclaim-all
-- rename devices
-- remove/revoke a device
-- view installed worker version and update status
-- show which container engine/runtime capabilities each device supports
+- GPU capacity and contribution limits once GPU execution is supported
+- cancellation of individual workloads
+- device renaming
+- update availability alongside the installed worker version
 
 Remote controls are convenience features. The local worker remains authoritative.
 

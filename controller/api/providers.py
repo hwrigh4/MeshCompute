@@ -10,6 +10,7 @@ from sqlalchemy.dialects.postgresql import insert
 
 from common.auth.tokens import issue_token, token_digest
 from common.logging import event
+from common.schemas.controls import ControlRecord, ControlRequest
 from common.schemas.providers import (
     DeviceView, EnrollmentGrant, Login, PasswordChange, PendingEnrollment, ProviderCredentials, ProviderView,
 )
@@ -21,6 +22,7 @@ from controller.api.auth import (
 from controller.api.jobs import JobRoute
 from controller.models.provider import DeviceEnrollment, Provider, ProviderSession
 from controller.models.worker import Worker
+from controller.services.controls import last_control, queue_control
 from controller.services.lease_policy import controller_now
 from controller.services.passwords import hash_password, verify_password
 from controller.services.worker_health import worker_status
@@ -164,6 +166,7 @@ def cancel_enrollment(enrollment_id: UUID, login: LoginSession, session: Databas
 
 def device_view(worker, now):
     return DeviceView(**worker_status(worker, now).model_dump(),
+                      control=worker.control, last_control=last_control(worker, now),
                       enrolled_at=worker.enrolled_at, revoked_at=worker.revoked_at)
 
 
@@ -190,6 +193,17 @@ def device(worker_id: UUID, login: LoginSession, session: DatabaseSession):
     return device_view(owned_worker(session, login, worker_id), controller_now(session))
 
 
+@router.post("/devices/{worker_id}/controls", status_code=202, response_model=ControlRecord)
+def control(worker_id: UUID, payload: ControlRequest, login: LoginSession, session: DatabaseSession):
+    worker = owned_worker(session, login, worker_id, lock=True)
+    record = queue_control(worker, payload, controller_now(session))
+    if record is None:
+        raise HTTPException(409, "Refresh the device and check availability, pending requests and local limits")
+    session.commit()
+    event(logger, "device.control_requested", worker_id=worker_id, action=record.action)
+    return record
+
+
 @router.post("/devices/{worker_id}/revoke", response_model=DeviceView)
 def revoke(worker_id: UUID, login: LoginSession, session: DatabaseSession):
     worker = owned_worker(session, login, worker_id, lock=True)
@@ -200,6 +214,11 @@ def revoke(worker_id: UUID, login: LoginSession, session: DatabaseSession):
         worker.revoked_at = now
         worker.state = WorkerState.REVOKED
         worker.token_hash = None
+        worker.control = None
+        record = last_control(worker, now)
+        if record and record.status in ("PENDING", "SENT"):
+            record.status = "REJECTED" if record.status == "PENDING" else "UNCONFIRMED"
+            worker.last_control = record.model_dump(mode="json")
         worker.cpu_contributed = worker.memory_contributed_mb = 0
         session.commit()
         event(logger, "device.revoked", worker_id=worker_id)

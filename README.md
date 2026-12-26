@@ -11,7 +11,7 @@ is the product and architecture source of truth.
 - [API reference](docs/api.md): controller endpoints, authentication, schemas, leases, and reconciliation.
 - [Worker setup for Linux, macOS and Windows](docs/development.md#phase-11-worker-hosts) covers guest selection, registration and provider controls.
 - [Native installers and background services](docs/installers.md) covers enrollment, login startup, credentials, upgrades and removal.
-- [Provider dashboard](docs/providers.md#provider-dashboard) covers login, live resource monitoring, enrollment and credential management.
+- [Provider dashboard](docs/providers.md#provider-dashboard) covers live monitoring, remote controls, enrollment and credential management.
 - [Continuous integration](docs/development.md#phase-10-linux-ci) runs Linux integration tests and desktop launcher checks on every push and pull request.
 - [PDF downloads](docs/architecture/README.md#read-more).
 
@@ -68,11 +68,15 @@ an account or sign in with an existing provider username and password. Choose
 **Enroll device** to generate a one-time token for the
 [native launcher](docs/installers.md#install-and-enroll).
 
-Phase 14 adds a live fleet overview, searchable inventory and individual device
-details. **Credentials** lets you cancel enrollment tokens, revoke worker
-credentials and change your password. Local resource controls stay on the
-device. The controller serves all assets. No frontend build or new database
-migration is required after Phase 13.
+Open a device in **Overview** or **Devices** to monitor live capacity and
+[request pause, resume, drain, contribution changes or stop-all](docs/providers.md#remote-controls).
+Check the last request for worker confirmation. **Credentials** lets you
+cancel enrollment tokens, revoke worker credentials and change your password.
+
+Phase 15 requires `alembic upgrade head` (revision `0008`). Upgrade the
+controller first, then the continuous workers. Older workers remain visible.
+The dashboard uses the worker's existing outbound heartbeat over HTTPS or
+loopback. Local controls still work offline and set the maximum contribution.
 
 ## Smoke check
 
