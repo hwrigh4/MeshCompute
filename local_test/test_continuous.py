@@ -20,7 +20,57 @@ from worker.agent.claim import ClaimFailed, ClaimRejected, claim_once
 from worker.agent.controls import RemoteControls
 from worker.agent.execution import CleanupUnconfirmed, ReportingFailed, execute_leased, poll_work, report, work_once
 from worker.config import WorkerSettings
+from worker.executors.compatible import ExecutionError
+from worker.executors.container import ContainerExecutor, engine_info
 from worker.preemption.control import ControlStore, LiveAttempt, command
+
+
+class EngineSelectionTests(IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.info = {
+            "podman.sock": {"OSType": "linux", "BuildahVersion": "1.0", "Rootless": True},
+            "docker.sock": {"OSType": "linux"},
+        }
+
+        def transport(*, uds):
+            def respond(request):
+                self.assertEqual(request.method, "GET")
+                if request.url.path == "/_ping":
+                    return httpx.Response(200, text="OK")
+                self.assertEqual(request.url.path, "/info")
+                return httpx.Response(200, json=self.info[uds])
+            return httpx.MockTransport(respond)
+
+        self.enterContext(patch.object(httpx, "AsyncHTTPTransport", side_effect=transport))
+
+    async def test_auto_rechecks_podman_mode_before_execution_and_falls_back(self):
+        selector = ContainerExecutor("podman.sock", "docker.sock")
+        self.assertTrue((await selector.capabilities()).container_engines.podman)
+        backend = await selector.select()
+        self.addAsyncCleanup(backend.client.aclose)
+        self.assertEqual(backend.engine, "podman")
+        self.info["podman.sock"]["Rootless"] = False
+        fallback = await selector.select()
+        self.addAsyncCleanup(fallback.client.aclose)
+        self.assertEqual(fallback.engine, "docker")
+        self.assertFalse((await selector.capabilities()).container_engines.podman)
+        self.assertIsNotNone(await engine_info("podman.sock"))  # Still visible to cleanup.
+        self.info["docker.sock"] = self.info["podman.sock"]
+        self.assertFalse((await selector.capabilities()).healthy)
+        with self.assertRaises(ExecutionError):
+            await selector.select()
+
+    async def test_explicit_podman_requires_boolean_true_and_never_falls_back(self):
+        selector = ContainerExecutor("podman.sock", "docker.sock", "podman")
+        for fields in ({}, {"Rootless": False}, {"Rootless": "true"}, {"Rootless": 1}):
+            with self.subTest(fields=fields):
+                self.info["podman.sock"] = {"OSType": "linux", "SecurityOptions": ["name=rootless"], **fields}
+                capabilities = await selector.capabilities()
+                self.assertFalse(capabilities.healthy)
+                self.assertFalse(capabilities.container_engines.podman)
+                self.assertTrue(capabilities.container_engines.docker)
+                with self.assertRaises(ExecutionError):
+                    await selector.select()
 
 
 class ContinuousWorkerTests(IsolatedAsyncioTestCase):

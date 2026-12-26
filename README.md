@@ -223,21 +223,25 @@ Capacity is independent of CPU usage or available memory.
 Telemetry reports `cpu_usage_percent`, `load_1m` when available, and
 `memory_available_mb`. CPU architecture is reported separately.
 
-`executors.container` is true when either configured Podman or Docker socket
-responds successfully to `/_ping` and `/info` and reports a Linux runtime.
+`executors.container` is true when at least one engine is usable. Both engines
+must respond successfully to `/_ping` and `/info` and report a Linux runtime
+to qualify. Podman must also report the JSON boolean `"Rootless": true`.
 `container_engines` reports `podman` and `docker` usability separately. Both may
 be true. Missing sockets, permission errors, or daemon failures make that engine
 unavailable. The probe runs each heartbeat cycle without pulling images or
 creating containers. A successful probe does not guarantee a future workload's success.
 
-Podman's Docker-compatible API allows the same read-only probe for both engines.
-The default Podman socket targets the current user's rootless service; rootless
-Podman is preferred for execution. The agent does not install
+The worker checks the configured API socket during heartbeats and again at
+engine selection. A rootful Podman service or a missing or malformed rootless
+flag makes Podman unavailable for new work. Use the current user's rootless
+socket, including for a custom Podman installation. The agent does not install
 Podman, start its service, or change system configuration. See the
 [Podman API service documentation](https://docs.podman.io/en/latest/markdown/podman-system-service.1.html)
 for socket setup. A different socket can be configured explicitly.
 
-With `CONTAINER_ENGINE=auto`, either usable engine makes the agent healthy.
+With `CONTAINER_ENGINE=auto`, the worker prefers rootless Podman and falls
+back to Docker Engine. Docker Engine can run with a privileged daemon.
+Select `podman` explicitly to require rootless Podman without fallback.
 Explicit `podman` or `docker` requires that engine to be usable; otherwise the
 agent reports `DEGRADED`, even if the other engine is available. Both engines'
 actual availability is still advertised.

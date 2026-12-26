@@ -41,10 +41,14 @@ async def check_engine(engine, socket_path):
             info.raise_for_status()
             data = info.json()
             result["info_ok"] = isinstance(data, dict) and data.get("OSType") == "linux"
-            result["rootless"] = any("rootless" in item for item in data.get("SecurityOptions", []))
+            if engine == "podman":
+                mode = data.get("Rootless")
+                result["rootless"] = mode if isinstance(mode, bool) else None
+            else:
+                result["rootless"] = "name=rootless" in (data.get("SecurityOptions") or [])
     except (httpx.HTTPError, OSError, ValueError, AttributeError, TypeError):
         pass
-    result["meshcompute_probe"] = await engine_usable(socket_path)
+    result["meshcompute_probe"] = await engine_usable(socket_path, engine=engine)
     result["validation"] = "PASS" if result["installed"] and result["version"] and result["meshcompute_probe"] else "PENDING"
     return result
 

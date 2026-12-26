@@ -99,7 +99,7 @@ The token is returned only on registration; the controller stores its hash. The 
 | --- | --- |
 | `CONTROLLER_URL` | `http://127.0.0.1:8000` |
 | `ID`, `TOKEN` | Required UUID and token for agent operations; local controls need the ID but no token |
-| `CONTAINER_ENGINE` | `auto`, `podman`, or `docker`; auto prefers usable Podman |
+| `CONTAINER_ENGINE` | `auto` prefers verified rootless Podman and allows Docker fallback. Use `podman` to require rootless Podman or `docker` to require Docker. |
 | `CPU_LIMIT`, `MEMORY_LIMIT_MB` | Initial contribution; defaults are zero; memory is MiB |
 | `STATE_DIR` | `$XDG_STATE_HOME/meshcompute` or `~/.local/state/meshcompute` |
 | `PODMAN_SOCKET`, `DOCKER_SOCKET` | Local engine socket overrides; Docker defaults to `/var/run/docker.sock` |

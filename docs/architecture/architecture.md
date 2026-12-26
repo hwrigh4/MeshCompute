@@ -246,7 +246,7 @@ sequenceDiagram
     C->>D: Update attempt/job and release allocation
 ```
 
-The worker prefers a usable configured Podman socket in `auto` mode, then Docker. Explicit engine selection does not fall back. The default Podman socket is the current user's service; selection itself does not attest that a custom socket is rootless.
+The worker checks the configured Podman socket's [compatible API](https://github.com/containers/podman/blob/v4.9.3/pkg/api/handlers/compat/info.go#L117-L124) for `Rootless: true` during capability detection and again at selection. Missing, false or malformed values disqualify Podman. Automatic selection can fall back to Docker Engine. Explicit engine choices never fall back. Reconciliation and local cleanup retain access to previously owned workloads even when a socket no longer qualifies for new work.
 
 The worker uses a cached image if present, otherwise requests a pull with a bounded deadline. It pins the local image ID for creation, rejects image-declared volumes, creates the container without starting it, verifies restrictions, and attaches output before reporting start. The actual engine start follows the accepted start report. Thus job `RUNNING` means assigned, while even attempt `RUNNING` has a short pre-launch interval; neither timestamp is an independent measurement of application readiness.
 

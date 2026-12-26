@@ -757,7 +757,7 @@ container_engine = podman
 container_engine = docker
 ```
 
-For `auto`, prefer a usable rootless Podman environment on Linux, then fall back to Docker Engine when available. Engine selection is a worker concern and should not change requester job semantics.
+For `auto`, prefer a usable rootless Podman environment on Linux, then fall back to Docker Engine when available. Require the configured Podman API to confirm rootless mode before advertising it or selecting it for execution. Explicit `podman` selection uses the same check without fallback. Engine selection is a worker concern and should not change requester job semantics.
 
 Conceptual structure:
 

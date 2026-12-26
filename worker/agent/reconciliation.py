@@ -16,7 +16,7 @@ import httpx
 from worker import metrics
 from common.logging import event
 from common.schemas.reconciliation import MAX_ATTEMPTS, ReconcileView
-from worker.executors.container import engine_usable
+from worker.executors.container import engine_info
 from worker.executors.compatible import ExecutionError
 from worker.executors.docker import DockerExecutor
 from worker.executors.podman import PodmanExecutor
@@ -67,7 +67,8 @@ async def discover(settings):
     ):
         if settings.container_engine not in ('auto', engine):
             continue
-        if not await engine_usable(path):
+        # A change in launch policy must not hide previously owned containers.
+        if await engine_info(path) is None:
             if settings.container_engine == engine or Path(path).exists():
                 raise ReconciliationFailed('Configured engine unavailable; cannot rule out old local execution')
             continue

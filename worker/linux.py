@@ -74,7 +74,7 @@ def run(args, *, supervised=False) -> None:
             try:
                 asyncio.run(doctor(settings))
             except ExecutionError:
-                raise SystemExit("Linux container engine unavailable. Check the selected engine and socket.") from None
+                raise SystemExit("Linux container engine unavailable. Check the selected socket. Podman must report rootless mode.") from None
             return
         settings = WorkerSettings(token='local-control-no-credential') if local else WorkerSettings()
     except ValidationError:

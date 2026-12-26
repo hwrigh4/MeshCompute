@@ -6,8 +6,8 @@ from worker.executors.base import ExecutionBackend
 from common.schemas.workers import ContainerEngines, ExecutorCapabilities, RuntimeCapabilities
 
 
-async def engine_usable(socket_path: str) -> bool:
-    """Probe a Linux engine's compatible API without creating a workload."""
+async def engine_info(socket_path: str) -> dict | None:
+    """Check reachability separately so cleanup can still find older workloads."""
     transport = httpx.AsyncHTTPTransport(uds=socket_path)
     try:
         async with httpx.AsyncClient(
@@ -17,9 +17,24 @@ async def engine_usable(socket_path: str) -> bool:
             ping.raise_for_status()
             info = await client.get("/info")
             info.raise_for_status()
-            return ping.text.strip() == "OK" and info.json().get("OSType") == "linux"
-    except (httpx.HTTPError, OSError, ValueError, AttributeError):
+            data = info.json()
+            if ping.text.strip() == "OK" and isinstance(data, dict) and data.get("OSType") == "linux":
+                return data
+    except (httpx.HTTPError, OSError, ValueError):
+        return None
+    return None
+
+
+async def engine_usable(socket_path: str, *, engine: str) -> bool:
+    """Verify the configured socket itself before advertising or starting work."""
+    info = await engine_info(socket_path)
+    if info is None:
         return False
+    if engine == "podman":
+        return info.get("Rootless") is True
+    # Podman can also expose its compatible API at /var/run/docker.sock.
+    # Do not run it via the Docker adapter, which skips Podman's native checks.
+    return engine == "docker" and "BuildahVersion" not in info
 
 
 class ContainerExecutor:
@@ -30,7 +45,8 @@ class ContainerExecutor:
 
     async def capabilities(self) -> RuntimeCapabilities:
         podman, docker = await asyncio.gather(
-            engine_usable(self.podman_socket), engine_usable(self.docker_socket),
+            engine_usable(self.podman_socket, engine="podman"),
+            engine_usable(self.docker_socket, engine="docker"),
         )
         return RuntimeCapabilities(
             executors=ExecutorCapabilities(container=podman or docker),
@@ -44,8 +60,8 @@ class ContainerExecutor:
         from worker.executors.podman import PodmanExecutor
         from worker.executors.docker import DockerExecutor
 
-        if self.engine in ('auto', 'podman') and await engine_usable(self.podman_socket):
+        if self.engine in ('auto', 'podman') and await engine_usable(self.podman_socket, engine="podman"):
             return PodmanExecutor(self.podman_socket)
-        if self.engine in ('auto', 'docker') and await engine_usable(self.docker_socket):
+        if self.engine in ('auto', 'docker') and await engine_usable(self.docker_socket, engine="docker"):
             return DockerExecutor(self.docker_socket)
         raise ExecutionError('ENGINE_UNAVAILABLE')

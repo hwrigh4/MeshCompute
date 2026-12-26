@@ -214,8 +214,9 @@ mode, and MeshCompute's actual `engine_usable()` result. CLI and API checks may
 refer to different engines if your CLI uses a remote context. Socket checks are
 local Unix-socket checks, matching the worker's implementation. Reports omit raw
 engine info dumps. `PENDING` means validation did not pass; `--require` makes that
-a nonzero exit. `PASS` confirms engine capability, not a successful workload run;
-check the separate `rootless` field to confirm the preferred mode.
+a nonzero exit. `PASS` confirms engine capability. Verify execution separately.
+Podman must report `Rootless` as boolean true on the selected API socket to
+pass. A different CLI context cannot establish the socket's execution mode.
 
 If Podman is installed but its rootless socket is inactive, these are explicit
 operator actions (the helpers never run them):
@@ -605,8 +606,8 @@ Tests never build images or reset data automatically. Results remain available f
 ### Execution policy and limits
 
 The requester runtime remains `container`. `ContainerExecutor` selects the
-configured engine immediately before execution. `auto` prefers usable Podman,
-then Docker; explicit `podman`/`docker` never falls back. Adapters share a local
+configured engine immediately before execution. `auto` prefers verified rootless
+Podman, then Docker. Explicit `podman` and `docker` never fall back. Adapters share a local
 Docker-compatible Unix API implementation; Podman's adapter also verifies its
 native capability sets. CLI contexts and host registry configuration are not
 passed to workloads. Existing local images are pinned by image ID. Missing images
