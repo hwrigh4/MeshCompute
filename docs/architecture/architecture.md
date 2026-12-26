@@ -35,7 +35,7 @@ flowchart TD
 | --- | --- | --- |
 | FastAPI controller | Worker/job APIs, authenticated attempt mutations, recovery task | `controller/main.py`, `controller/api/` |
 | Provider dashboard | Login, private inventory, monitoring, control requests and credential management | `controller/dashboard.html`, `controller/dashboard/` |
-| Claim scheduler | Select oldest fitting queued job; reserve resources atomically | `controller/scheduler/claims.py` |
+| Claim scheduler | Select the oldest fitting queued job and reserve resources atomically | `controller/scheduler/` |
 | PostgreSQL | Durable job/attempt state, worker identities, reservation ledger, lease deadlines | `controller/models/` |
 | Host CLI | Select the Linux environment, pass command settings and supervise the guest | `worker/main.py`, `worker/host.py`, `worker/guest.py` |
 | Background service | Enroll a provider, store the credential, supervise login startup and route local controls | `worker/service/`, `installers/` |
@@ -203,13 +203,20 @@ agent, image storage and OS can consume resources outside workload cgroups.
 
 ### Scheduling transaction
 
-1. Lock the requesting worker row and reload its current contribution and capabilities.
-2. Require effective state `HEALTHY`, compatible runtime and execution profile, and sufficient unreserved CPU and memory. A single-attempt claim also checks for an active attempt under this lock.
-3. Select the oldest fitting `QUEUED` job, ordered by creation time then ID, using `FOR UPDATE SKIP LOCKED`.
-4. Create a numbered `LEASED` attempt, its allocation, and a persisted lease deadline; mark the job `RUNNING`.
-5. Commit all assignment changes before returning the assignment.
+Each pull considers one worker. In `controller/scheduler/`, `eligibility.py`
+checks that worker and builds an unordered SQL query. Add hard requirements
+such as architecture compatibility to its predicates. `policy.py` orders the
+eligible rows. `claims.py` owns the row locks, one-row limit and reservation
+transaction, so a change in ordering leaves the safety checks in place.
 
-Worker locking serializes that identity's concurrent claims and contribution updates. The job lock prevents concurrent assignment and serializes queued cancellation. Locked, oversized, or incompatible earlier jobs can be skipped. Placement is oldest-compatible-first for the requesting worker, not global best-fit placement. CPU architecture is advertised but is not a claim filter in this snapshot.
+1. Lock the requesting worker row and reload its current contribution and capabilities.
+2. Require effective state `HEALTHY` and no pending or sent control request. A single-attempt claim also requires no active attempt.
+3. Sum this worker's reservations in a fresh statement after taking the lock. This includes claims that committed during the lock wait.
+4. Filter `QUEUED` jobs by available CPU and memory, usable runtime, and profiles supported and permitted on the heartbeat and present in the claim. Order by creation time then ID and select one row with `FOR UPDATE SKIP LOCKED`.
+5. Create a numbered `LEASED` attempt, its allocation and a persisted lease deadline. Mark the job `RUNNING`.
+6. Commit all assignment changes before returning the assignment.
+
+Worker locking serializes that identity's concurrent claims and contribution updates. The job lock prevents concurrent assignment and serializes queued cancellation. Locked, oversized or incompatible earlier jobs can be skipped. CPU architecture is currently informational.
 
 ## 4. Persistence and public contracts
 

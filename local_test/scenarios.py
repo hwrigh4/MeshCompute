@@ -5,8 +5,9 @@ from decimal import Decimal
 import threading
 from uuid import UUID
 
-from sqlalchemy import update
+from sqlalchemy import func, select, update
 
+from controller.models.job import Job
 from controller.models.worker import Worker
 from local_test.lab import LabError
 
@@ -62,6 +63,45 @@ def oversized(lab):
     check(lab.claim(w) is None, "oversized requests must not fit")
     check(all(job_state(lab, j) == "QUEUED" for j in jobs), "oversized job left QUEUED")
     check(ledger(lab, w) == (0, 0), "oversized jobs reserved resources")
+
+
+def matching_order(lab):
+    worker = lab.register("pull", 0.3, 2048)
+    cpu = lab.submit("too-much-cpu", 1)
+    memory = lab.submit("too-much-memory", 0.1, 4096)
+    runtime = lab.submit("other-runtime", 0.1)
+    profile = lab.submit("other-profile", 0.1)
+    oldest = lab.submit("oldest-fit", 0.2)
+    tied = sorted([lab.submit("a", 0.1), lab.submit("b", 0.1)], key=lambda job: job["id"])
+    with lab.engine.begin() as db:
+        # The submission API currently accepts only the container runtime.
+        db.execute(update(Job).where(Job.id == UUID(runtime["id"])).values(runtime="unavailable"))
+        db.execute(update(Job).where(Job.id == UUID(profile["id"])).values(execution_profile="sandboxed"))
+        db.execute(update(Job).where(Job.id.in_([UUID(j["id"]) for j in tied])).values(created_at=func.now()))
+
+    # Hold the oldest compatible row on a different connection during the pull.
+    with lab.engine.begin() as db:
+        db.execute(select(Job.id).where(Job.id == UUID(oldest["id"])).with_for_update()).scalar_one()
+        first = lab.claim(worker)
+        check(first and first["job_id"] == tied[0]["id"], "locked row or creation-time tie handled incorrectly")
+    second = lab.claim(worker)
+    check(second and second["job_id"] == oldest["id"], "oldest unlocked job must fit the remaining 0.2 CPU")
+    check(ledger(lab, worker) == (Decimal("0.3"), 2048), "incorrect fractional CPU or memory reservation")
+    check(all(job_state(lab, j) == "QUEUED" for j in (cpu, memory, runtime, profile, tied[1])),
+          "a skipped job left the queue")
+
+
+def cpu_rounding(lab):
+    worker = lab.register("fractional", 1, 4096)
+    first = lab.submit("fractional", 0.1 + 0.2)
+    oversized = lab.submit("rounded-up", 0.7)
+    fitting = lab.submit("smaller", 0.6)
+    check(lab.claim(worker)["job_id"] == first["id"], "wrong first reservation")
+    # The ledger has 0.69999999999999996 CPU left, which rounds to 0.7 as a float.
+    second = lab.claim(worker)
+    check(second and second["job_id"] == fitting["id"], "rounding blocked a fitting job")
+    check(job_state(lab, oversized) == "QUEUED", "rounded-up request left the queue")
+    check(ledger(lab, worker) == (Decimal("0.90000000000000004"), 2048), "incorrect decimal ledger")
 
 
 def incompatible(lab):
@@ -157,6 +197,8 @@ def cancellation_race(lab):
 
 SCENARIOS = {
     "basic": basic,
+    "matching-order": matching_order,
+    "cpu-rounding": cpu_rounding,
     "oversized": oversized,
     "incompatible": incompatible,
     "podman-only": lambda lab: engine_only(lab, "podman"),

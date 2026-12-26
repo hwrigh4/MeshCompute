@@ -185,6 +185,8 @@ no SQLite substitute, mocked scheduler, or production validation bypass is used.
 | Scenario | Assertion |
 | --- | --- |
 | `basic` | A=2 CPU/4096 MiB claims job 1 (2 CPU), B=4 CPU/8192 MiB claims job 2 (3 CPU), job 3 (2 CPU) stays queued |
+| `matching-order` | A pull skips incompatible, oversized and locked jobs, breaks ties by ID and claims the oldest fitting job after its lock is released |
+| `cpu-rounding` | A request just above the exact CPU balance stays queued while a smaller request is assigned |
 | `oversized` | CPU-oversized and memory-oversized jobs remain queued with no reservations |
 | `incompatible` | A worker without a container runtime receives no work |
 | `podman-only` | Simulated healthy Podman-only worker gets a container job and a LEASED attempt |
