@@ -111,7 +111,7 @@ class ContinuousWorkerTests(IsolatedAsyncioTestCase):
              patch('worker.agent.execution.execute_assignment', return_value=attempt) as execute:
             self.assertIs(await work_once(self.settings, None), attempt)
 
-        claim.assert_awaited_once_with(self.settings, single_attempt=False)
+        claim.assert_awaited_once_with(self.settings, single_attempt=False, executor=None)
         execute.assert_awaited_once_with(self.settings, None, self.assignment, continuous=False)
         self.assertTrue(heartbeat_stopped.is_set())
         local_socket.socket.return_value.close.assert_called_once()
@@ -120,7 +120,7 @@ class ContinuousWorkerTests(IsolatedAsyncioTestCase):
         events = []
         claims = iter((None, self.assignment, self.assignment))
 
-        async def claim(settings, *, single_attempt):
+        async def claim(settings, *, single_attempt, executor):
             self.assertTrue(single_attempt)
             events.append('claim')
             try:
@@ -290,6 +290,7 @@ class ContinuousWorkerTests(IsolatedAsyncioTestCase):
         running, cleaning, allow_cleanup = asyncio.Event(), asyncio.Event(), asyncio.Event()
         backend = AsyncMock()
         backend.engine = 'podman'
+        backend.oci_runtime = 'crun'
         backend.logs.return_value = Mock(
             stdout=Mock(text=Mock(return_value=''), truncated=False),
             stderr=Mock(text=Mock(return_value=''), truncated=False),

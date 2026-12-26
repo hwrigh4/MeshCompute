@@ -16,17 +16,22 @@ from worker.agent.loop import HeartbeatRejected, run_agent
 from worker.agent.claim import ClaimFailed, ClaimRejected, claim_once
 from worker.agent.leases import LeaseLost
 from worker.agent.reconciliation import reconcile, ReconciliationFailed, ReconciliationRejected
-from worker.agent.execution import ReportingFailed, run_execution
+from worker.agent.execution import ReportingFailed, execution_lock, run_execution
 from worker.config import WorkerSettings
 from worker.executors.compatible import ExecutionError
 from worker.executors.container import ContainerExecutor
 from worker.main import CONTROLS, REJECTED_EXIT
-from worker.preemption.control import ControlError, command
+from worker.preemption.control import ControlError, ControlStore, command
+
+
+def local_executor(settings):
+    return ContainerExecutor(settings.podman_socket, settings.docker_socket, settings.container_engine,
+                             store=ControlStore(settings))
 
 
 async def serve(settings: WorkerSettings, action: str | None = None, *, supervised=False) -> None:
     loop = asyncio.get_running_loop()
-    executor = ContainerExecutor(settings.podman_socket, settings.docker_socket, settings.container_engine)
+    executor = local_executor(settings)
     agent = asyncio.create_task(
         run_execution(settings, executor, continuous=action == 'run')
         if action in ('run', 'work-once') else run_agent(settings, executor)
@@ -86,13 +91,21 @@ def run(args, *, supervised=False) -> None:
     try:
         if not local:
             server = metrics.serve()
-        if local:
-            asyncio.run(command(settings, args.action, args.cpu, args.memory))
+        if args.action == 'refresh-profiles':
+            executor = local_executor(settings)
+            with execution_lock(settings):
+                profiles = asyncio.run(executor.refresh()).execution_profiles
+            print(profiles.model_dump_json(indent=2))
+            if 'sandboxed' not in profiles.supported:
+                raise SystemExit(1)
+        elif local:
+            asyncio.run(command(settings, args.action, args.cpu, args.memory, profiles=args.allow or []))
         elif args.action == "reconcile":
             clear = asyncio.run(reconcile(settings))
             print("Reconciled; " + ("no active reservation" if clear else "active work remains; claims blocked"))
         elif args.action == "claim":
-            assignment = asyncio.run(claim_once(settings))
+            executor = local_executor(settings)
+            assignment = asyncio.run(claim_once(settings, executor=executor))
             print(assignment.model_dump_json(indent=2) if assignment else "No work (local controls or controller 204)")
         else:
             asyncio.run(serve(settings, args.action, supervised=supervised))

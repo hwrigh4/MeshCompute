@@ -5,7 +5,7 @@ import logging
 import os
 
 FIELDS = {'worker_id', 'job_id', 'attempt_id', 'attempt_number', 'engine', 'state',
-          'failure_reason', 'outcome', 'action', 'duration_seconds', 'error_type', 'count'}
+          'failure_reason', 'outcome', 'action', 'duration_seconds', 'error_type', 'count', 'execution_profile', 'oci_runtime'}
 
 
 class EventFormatter(logging.Formatter):
@@ -44,4 +44,5 @@ def event(logger, name, level=logging.INFO, **fields):
 def attempt_context(attempt):
     return dict(worker_id=attempt.worker_id, job_id=attempt.job_id, attempt_id=attempt.id,
                 attempt_number=attempt.attempt_number, engine=attempt.container_engine,
+                execution_profile=attempt.requested_profile, oci_runtime=attempt.oci_runtime,
                 state=attempt.state, failure_reason=attempt.failure_reason)

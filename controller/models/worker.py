@@ -43,6 +43,7 @@ class Worker(Base):
     memory_contributed_mb: Mapped[int | None] = mapped_column(Integer)
     cpu_architecture: Mapped[str | None] = mapped_column(String(64))
     executors: Mapped[dict] = mapped_column(JSONB, default=dict, server_default="{}")
+    execution_profiles: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
     container_engines: Mapped[dict | None] = mapped_column(JSONB)
     telemetry: Mapped[dict | None] = mapped_column(JSONB)
     control: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))

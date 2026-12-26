@@ -30,7 +30,7 @@ def create_job(session: Session, submission: JobSubmission) -> Job:
     session.commit()
     session.refresh(job)
     metrics.submitted.inc()
-    event(metrics.logger, "job.submitted", job_id=job.id, state=JobState.QUEUED)
+    event(metrics.logger, "job.submitted", job_id=job.id, state=JobState.QUEUED, execution_profile=job.execution_profile)
     return job
 
 

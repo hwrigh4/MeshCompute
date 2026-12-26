@@ -47,7 +47,7 @@ def terminal_snapshot(attempt, job):
     # reading them afterward could observe a concurrent retry's newer job state.
     return (SimpleNamespace(**{key: getattr(attempt, key) for key in (
         'id', 'worker_id', 'job_id', 'attempt_number', 'container_engine', 'state',
-        'failure_reason', 'started_at', 'completed_at', 'exit_code')}),
+        'requested_profile', 'oci_runtime', 'failure_reason', 'started_at', 'completed_at', 'exit_code')}),
         SimpleNamespace(**{key: getattr(job, key) for key in (
             'id', 'state', 'created_at', 'completed_at')}))
 
@@ -90,6 +90,11 @@ class DatabaseState:
             with db.begin():
                 db.execute(text("SET LOCAL statement_timeout = '2s'"))
                 jobs = dict(db.execute(text('SELECT state, count(*) FROM jobs GROUP BY state')).all())
+                totals = db.execute(text('''
+                    SELECT execution_profile, count(*), 'jobs' FROM jobs GROUP BY execution_profile
+                    UNION ALL
+                    SELECT requested_profile, count(*), 'attempts' FROM job_attempts GROUP BY requested_profile
+                ''')).all()
                 workers = db.execute(text('''
                     WITH reserved AS (
                         SELECT worker_id, sum(cpu_reserved) cpu, sum(memory_reserved_mb) memory
@@ -103,15 +108,31 @@ class DatabaseState:
                             WHEN state IN ('PAUSED','DRAINING') THEN state
                             WHEN state='DEGRADED' OR NOT EXISTS (SELECT 1 FROM jsonb_each_text(executors::jsonb) e WHERE e.value='true') THEN 'DEGRADED'
                             ELSE 'HEALTHY' END effective_state,
+                        (execution_profiles->'effective' @> '["sandboxed"]'::jsonb
+                            AND (coalesce(last_control->>'status','') NOT IN ('PENDING','SENT')
+                                 OR (last_control->>'expires_at')::timestamptz <= transaction_timestamp())) sandbox,
                         greatest(0, extract(epoch FROM transaction_timestamp()-last_heartbeat)) age,
                         coalesce(cpu_contributed,0) cpu, coalesce(memory_contributed_mb,0)*1048576::bigint memory,
                         coalesce(r.cpu,0) reserved_cpu, coalesce(r.memory,0)*1048576::bigint reserved_memory
                         FROM workers w LEFT JOIN reserved r ON r.worker_id=w.id
                     ) SELECT effective_state, count(*), max(age), sum(cpu), sum(reserved_cpu),
                         sum(greatest(0,cpu-reserved_cpu)), sum(memory), sum(reserved_memory),
-                        sum(greatest(0,memory-reserved_memory))
+                        sum(greatest(0,memory-reserved_memory)),
+                        sum(greatest(0,cpu-reserved_cpu)) FILTER (WHERE sandbox AND memory>reserved_memory),
+                        sum(greatest(0,memory-reserved_memory)) FILTER (WHERE sandbox AND cpu>reserved_cpu)
                       FROM current GROUP BY effective_state
                 ''')).all()
+        for kind in ('jobs', 'attempts'):
+            counts = {profile: count for profile, count, category in totals if category == kind}
+            gauge = GaugeMetricFamily('meshcompute_profile_' + kind, 'Persisted ' + kind + ' by requested profile.',
+                                      labels=['execution_profile'])
+            for profile in ('standard', 'sandboxed'):
+                gauge.add_metric([profile], counts.get(profile, 0))
+            yield gauge
+        healthy = next((row for row in workers if row[0] == 'HEALTHY'), None)
+        for index, unit in ((-2, 'cpu'), (-1, 'memory_bytes')):
+            yield GaugeMetricFamily('meshcompute_sandbox_available_' + unit, 'Healthy unreserved sandbox capacity.',
+                                    value=(healthy[index] or 0) if healthy else 0)
         g = GaugeMetricFamily('meshcompute_jobs', 'Current jobs by persisted state.', labels=['state'])
         for state in ('QUEUED', 'RUNNING', 'SUCCEEDED', 'FAILED', 'CANCELLED'):
             g.add_metric([state], jobs.get(state, 0))

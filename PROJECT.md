@@ -718,13 +718,12 @@ Initial eligibility:
 worker state == HEALTHY
 AND worker accepts work
 AND compatible executor exists
+AND job.execution_profile is in the heartbeat effective set and this claim
 AND allocatable CPU >= requested CPU
 AND allocatable memory >= requested memory
 ```
 
-Initial placement can use simple best-fit logic.
-
-Prefer a compatible machine that satisfies the job while leaving larger machines available for larger requests.
+Each eligible worker pulls its oldest compatible fitting job. Skip locked rows and incompatible jobs.
 
 Resource reservation must be atomic.
 
@@ -744,6 +743,51 @@ PostgreSQL is the initial source of truth for controller-side reservation state.
 Do not build advanced optimization during the MVP.
 
 ---
+
+## Execution profiles
+
+A job identifies the workload family with `runtime: container` and requires
+one `execution_profile`. Omission means `standard` in the trusted lab.
+Unknown profiles are invalid. Every retry retains the same requirement.
+Requesters never select a socket, engine, binary, runtime flag or host mount.
+
+| Profile | Engine | OCI implementation |
+| --- | --- | --- |
+| standard | Rootless Podman or Docker | Existing standard runtime (crun or runc) |
+| sandboxed | Rootless Podman after local verification | runsc |
+
+The sandbox path is experimental. Docker stays standard-only. All detection
+and enforcement happen on Linux, including inside Podman Machine and WSL2.
+The local provider selects a set of profiles, initially standard only. A
+versioned remote setting can narrow or restore this set within the local
+ceiling. Only explicit local action can broaden the ceiling. An empty
+effective set leaves the agent connected and ineligible for assignments.
+
+```text
+local authorization ∩ remote selection = permitted
+permitted ∩ verified capabilities = effective
+effective ∩ claim profiles = eligible for this transaction
+```
+
+A legacy heartbeat or claim independently caps eligibility at standard.
+The controller filters profiles in the oldest-fitting job query under the
+worker lock. Store the request on the job and attempt, and record the
+worker's verified profile, engine and OCI name at start confirmation.
+Check permission on admission and immediately before launch. Changes leave
+running work alone. Local stop-all, capacity reduction and lease loss keep
+their independent cancellation paths.
+
+A provider-initiated diagnostic uses a cached local image and the real
+executor. Verify rootless mode, native runtime identity, fixed restrictions,
+host cgroup v2 limits for sandbox and gofer, output and cleanup before
+advertising support. Cache the evidence locally, invalidate on configuration
+change or setup failure, and recheck on launch. Never retry with less isolation.
+The reservation is a single CPU and memory envelope for the whole container
+cgroup including sandbox overhead. This reduces application headroom within
+the request. Leave host capacity for the engine and agent outside that budget.
+
+gVisor adds a provider-side isolation boundary. Provider access to inputs
+and memory, result integrity and public marketplace safety remain unresolved.
 
 ## Container execution
 
@@ -1110,6 +1154,12 @@ Only after the end-to-end prototype works, add:
 - Use the local control and cleanup paths. Hold new claims while a request
   is pending. Preserve lease renewal, preemption, recovery and accounting.
   Local controls always work independently of the dashboard and controller.
+
+### Phase 16 — Provider execution profiles
+
+- Match job requirements to locally permitted, verified execution profiles.
+- Keep gVisor optional under Podman with fail-closed verification and a
+  separate real-engine test and benchmark path.
 
 ### Later product phase — Production distribution and updater
 

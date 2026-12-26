@@ -50,7 +50,7 @@ class RemoteControls:
                 if not 0 <= time() - sent_at <= 5 or not request.permitted(snapshot):
                     raise LocalOverride("Stale request or local restriction")
                 await apply_command(self.store.settings, self.store, request.action,
-                                    request.cpu, request.memory_mb, expected_revision=revision)
+                                    request.cpu, request.memory_mb, profiles=request.profiles, expected_revision=revision)
             status = "APPLIED"
         except LocalOverride:
             status = "REJECTED"

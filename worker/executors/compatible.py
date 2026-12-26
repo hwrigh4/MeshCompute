@@ -85,7 +85,13 @@ class AttachedOutput:
 class CompatibleExecutor:
     engine: str
 
-    def __init__(self, socket_path):
+    def __init__(self, socket_path, *, profile='standard', recheck=None):
+        if profile != 'standard' and not (profile == 'sandboxed' and self.engine == 'podman'):
+            raise ExecutionError('SECURITY_POLICY_UNSUPPORTED')
+        self.recheck = recheck
+        self.profile = profile
+        self.oci_runtime = None
+        self.assignment = None
         self.socket_path = socket_path
         self.client = httpx.AsyncClient(
             transport=httpx.AsyncHTTPTransport(uds=socket_path),
@@ -108,11 +114,13 @@ class CompatibleExecutor:
         except (httpx.HTTPError, OSError, ValueError):
             raise ExecutionError(reason) from None
 
-    async def ensure_image(self, image):
+    async def ensure_image(self, image, *, pull=True):
         pulling = False
         path = '/images/' + quote(image, safe='') + '/json'
         try:
             response = await self.client.get(path)
+            if response.status_code == 404 and not pull:
+                raise ExecutionError('IMAGE_PULL_FAILED')
             if response.status_code == 404:
                 pulling = True
                 metrics.pulls.labels(self.engine).inc()
@@ -150,6 +158,9 @@ class CompatibleExecutor:
             raise ExecutionError('IMAGE_PULL_FAILED') from None
 
     async def create(self, assignment, image_id):
+        if assignment.execution_profile != self.profile:
+            raise ExecutionError('SECURITY_POLICY_UNSUPPORTED')
+        self.assignment = assignment
         if not assignment.command or not assignment.command[0]:
             raise ExecutionError('CONTAINER_CREATE_FAILED')
         self.attempt_id = str(assignment.attempt_id)
@@ -183,12 +194,16 @@ class CompatibleExecutor:
         if self.worker_id is not None:
             config['Labels']['io.meshcompute.worker'] = str(self.worker_id)
         self.create_attempted = True
-        response = await self.request('POST', '/containers/create', 'CONTAINER_CREATE_FAILED', params={'name': self.name}, json=config)
+        response = await self.create_container(config)
         try:
             self.container_id = response.json()['Id']
             await self.verify_policy(assignment)
         except (KeyError, ValueError, TypeError):
             raise ExecutionError('SECURITY_POLICY_UNSUPPORTED') from None
+
+    async def create_container(self, config):
+        return await self.request('POST', '/containers/create', 'CONTAINER_CREATE_FAILED',
+                                  params={'name': self.name}, json=config)
 
     def owned(self, info):
         labels = info.get('Config', {}).get('Labels') or {}
@@ -208,6 +223,12 @@ class CompatibleExecutor:
         return info
 
     async def capabilities_dropped(self, info):
+        runtime = info['HostConfig'].get('Runtime')
+        # Older Docker versions can omit the default. Never accept an
+        # explicit nonstandard runtime through this standard-only adapter.
+        if runtime and runtime not in ('runc', 'crun', 'io.containerd.runc.v2'):
+            return False
+        self.oci_runtime = 'runc' if runtime == 'io.containerd.runc.v2' else runtime or None
         return 'ALL' in [x.upper() for x in info['HostConfig'].get('CapDrop', [])]
 
     async def verify_policy(self, assignment):
@@ -257,8 +278,15 @@ class CompatibleExecutor:
                 writer.close()
             raise ExecutionError('RESULT_CAPTURE_FAILED') from None
 
-    async def start(self):
-        await self.inspect()
+    async def start(self, before_start=None):
+        if self.profile == 'sandboxed':
+            await self.verify_policy(self.assignment)
+            if self.recheck:
+                await self.recheck()
+        else:
+            await self.inspect()
+        if before_start:
+            before_start()
         await self.request('POST', f'/containers/{self.container_id}/start', 'CONTAINER_START_FAILED')
         self.started = True
 

@@ -12,6 +12,7 @@ from alembic.config import Config
 import httpx
 from sqlalchemy import create_engine, make_url, text
 
+from local_test.profiles import exercise_profiles
 from common.auth.tokens import issue_token, token_digest
 from controller.config import get_settings
 from controller.database import get_engine
@@ -117,6 +118,7 @@ async def exercise(api, legacy, original):
     get_settings().allow_unowned_workers = False
     print("PASS migration, proof of existing worker access, ownership isolation and private inventory")
 
+    await exercise_profiles(api, call, HEARTBEAT, device, a, (path, credential), (old, original))
     job = await call("POST", "jobs", 201, payload=dict(
         name="lease", runtime="container", image="localhost/sample:dev", command=["true"],
         resources=dict(cpu=0.5, memory_mb=128), timeout_seconds=60, max_attempts=2))
@@ -319,6 +321,13 @@ def live_revocation():
             until(lambda: device()["last_control"]["status"] == "APPLIED", f"{action} not applied", 25)
             assert device()["last_control"]["id"] == record["id"]
 
+        remote("profiles", profiles=[])
+        assert device()["execution_profiles"]["effective"] == [] and device()["state"] == "HEALTHY"
+        blocked = dict(version=device()["control"]["version"], action="profiles", profiles=["sandboxed"])
+        assert lab.client.post(path + "/controls", headers=owner, json=blocked).status_code == 409
+        remote("profiles", profiles=["standard"])
+        assert device()["execution_profiles"]["effective"] == ["standard"]
+        print("PASS live profile restriction, local ceiling and restoration")
         remote("pause")
         assert control(h, first, "status")["participation"] == "PAUSED"
         remote("resume")

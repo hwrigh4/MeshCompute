@@ -284,10 +284,10 @@ function showDevice(id) {
   const data = el("div", null, "device-view");
   const info = el("section", null, "device-info");
   info.append(...details(device, sampleTime));
-  data.append(controlPanel(device, now(), failures > 0, action => {
+  data.append(controlPanel(device, now(), failures > 0, (action, fields) => {
     if (action === "resources") editLimits(device);
     else if (action === "stop-all") confirmStop(device);
-    else sendControl(device, action);
+    else sendControl(device, action, fields);
   }), info);
   if ($("#content .device-view")) {
     $("#content").replaceChildren(data);

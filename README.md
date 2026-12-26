@@ -37,6 +37,20 @@ confirmation. For real end-to-end execution, use `make test-execution`; it runs
 its own one-shot worker and does not require the separate heartbeat terminal.
 See the [Phase 5 workflow](docs/development.md#phase-5-container-execution).
 
+## Execution profiles
+
+Existing jobs and workers default to `standard`. A requester can add
+`"execution_profile": "sandboxed"` to a container job to require gVisor.
+It stays queued until a compatible provider opts in. There is no downgrade.
+This experimental path targets rootless Podman inside Linux. Docker continues
+to run standard work. The worker never installs runsc or changes engine settings.
+
+Upgrade the controller database to `0009` and replace old controllers before
+accepting sandbox requests. See the [operator setup](docs/architecture/operations.md#optional-gvisor),
+[local and dashboard controls](docs/providers.md#execution-profiles),
+[API examples](docs/api.md#post-v1jobs) and [optional benchmark](local_test/README.md#sandbox-benchmark).
+Use `make test-profiles` with a local PostgreSQL lab for checks without runsc.
+
 ## Run locally
 
 Requires Python 3.12+ and Docker Compose (or an existing PostgreSQL database).
@@ -69,11 +83,11 @@ an account or sign in with an existing provider username and password. Choose
 [native launcher](docs/installers.md#install-and-enroll).
 
 Open a device in **Overview** or **Devices** to monitor live capacity and
-[request pause, resume, drain, contribution changes or stop-all](docs/providers.md#remote-controls).
+[request pause, resume, drain, contribution or profile changes, or stop-all](docs/providers.md#remote-controls).
 Check the last request for worker confirmation. **Credentials** lets you
 cancel enrollment tokens, revoke worker credentials and change your password.
 
-Phase 15 requires `alembic upgrade head` (revision `0008`). Upgrade the
+Phase 16 requires `alembic upgrade head` (revision `0009`). Upgrade the
 controller first, then the continuous workers. Older workers remain visible.
 The dashboard uses the worker's existing outbound heartbeat over HTTPS or
 loopback. Local controls still work offline and set the maximum contribution.

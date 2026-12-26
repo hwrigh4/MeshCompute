@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 from controller import metrics
 from common.logging import event, attempt_context
 from common.schemas.assignments import WorkAssignment
+from common.schemas.profiles import STANDARD, Profile
 from common.schemas.jobs import JobResources
 from common.schemas.states import AttemptState, JobState, WorkerState
 from controller.models.job import Job
@@ -19,7 +20,8 @@ from controller.services.lease_policy import ACTIVE_ATTEMPTS, controller_now, de
 from controller.services.worker_health import effective_worker_state
 
 
-def claim_job(session: Session, worker_id: UUID, *, single_attempt: bool = False) -> WorkAssignment | None:
+def claim_job(session: Session, worker_id: UUID, *, single_attempt: bool = False,
+              execution_profiles: frozenset[Profile] = STANDARD) -> WorkAssignment | None:
     """Claim the oldest fitting job. The worker lock serializes its reservations."""
     worker = session.scalar(
         select(Worker).where(Worker.id == worker_id).with_for_update()
@@ -55,11 +57,16 @@ def claim_job(session: Session, worker_id: UUID, *, single_attempt: bool = False
         metrics.no_work.labels("insufficient_capacity").inc()
         return None
 
+    # Both messages must opt in. An older process can reuse a freshly
+    # heartbeating identity without understanding an assignment's new fields.
+    report = worker.execution_profiles
+    profiles = execution_profiles.intersection(report["effective"] if report is not None else STANDARD)
     runtimes = [runtime for runtime, usable in worker.executors.items() if usable]
     job = session.scalar(
         select(Job).where(
             Job.state == JobState.QUEUED,
             Job.runtime.in_(runtimes),
+            Job.execution_profile.in_(profiles),
             Job.cpu_requested <= float(available_cpu),
             Job.memory_requested_mb <= available_memory,
         ).order_by(Job.created_at, Job.id).limit(1).with_for_update(skip_locked=True)
@@ -86,7 +93,7 @@ def claim_job(session: Session, worker_id: UUID, *, single_attempt: bool = False
     expires_at = deadline(controller_now(session))
     attempt = JobAttempt(
         job_id=job.id, worker_id=worker.id, attempt_number=attempt_number,
-        state=AttemptState.LEASED, lease_expires_at=expires_at,
+        requested_profile=job.execution_profile, state=AttemptState.LEASED, lease_expires_at=expires_at,
     )
     session.add(attempt)
     session.flush()
@@ -97,7 +104,7 @@ def claim_job(session: Session, worker_id: UUID, *, single_attempt: bool = False
     job.state = JobState.RUNNING
     # Job RUNNING means assigned; the attempt begins with a real ownership lease.
     assignment = WorkAssignment(
-        attempt_id=attempt.id, job_id=job.id, runtime=job.runtime,
+        attempt_id=attempt.id, job_id=job.id, runtime=job.runtime, execution_profile=job.execution_profile,
         image=job.image, command=job.command,
         resources=JobResources(cpu=job.cpu_requested, memory_mb=job.memory_requested_mb),
         timeout_seconds=job.timeout_seconds, **timing(expires_at),

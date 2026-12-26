@@ -56,8 +56,12 @@ async def smoke(page, url, heartbeat):
         auth = {"Authorization": "Bearer " + worker["token"]}
         policy = dict(version=str(uuid4()), local_hold=False, cpu_limit=1, memory_limit_mb=256)
 
+        policy["local_profiles"] = ["standard", "sandboxed"]
+        profiles = dict(engine="podman", rootless=True, supported=["standard"], permitted=["standard"],
+                        effective=["standard"], diagnostics=dict(sandboxed="Missing runsc."))
+
         async def beat(**fields):
-            body = dict(heartbeat, control=policy) | fields
+            body = dict(heartbeat, control=policy, execution_profiles=profiles) | fields
             return (await api.post(path, headers=auth, json=body)).raise_for_status().json()["control_request"]
 
         assert await beat() is None
@@ -66,6 +70,29 @@ async def smoke(page, url, heartbeat):
         await expect(page.locator("#ram-usage")).to_have_text("50%")
         await page.click("#devices-list button")
         await expect(page.locator("dialog")).to_contain_text("Allocatable")
+        standard = page.locator('[data-control="profile-standard"]')
+        sandbox = page.locator('[data-control="profile-sandboxed"]')
+        await expect(sandbox).to_be_disabled()
+        await expect(sandbox).to_have_attribute("aria-checked", "false")
+        await expect(page.locator(".profiles")).to_contain_text("Missing runsc.")
+        await standard.click()
+        await expect(standard).to_be_disabled()
+        await expect(standard).to_have_attribute("aria-checked", "true")
+        change = await beat()
+        assert change["action"] == "profiles" and change["profiles"] == []
+        policy["version"] = str(uuid4())
+        profiles.update(permitted=[], effective=[], supported=["standard", "sandboxed"], diagnostics={})
+        await beat(control_result=dict(id=change["id"], status="APPLIED"))
+        await expect(standard).to_have_attribute("aria-checked", "false", timeout=12000)
+        await sandbox.click()
+        await expect(sandbox).to_be_disabled()
+        change = await beat()
+        assert change["profiles"] == ["sandboxed"]
+        policy["version"] = str(uuid4())
+        profiles.update(permitted=["sandboxed"], effective=["sandboxed"])
+        await beat(control_result=dict(id=change["id"], status="APPLIED"))
+        await expect(sandbox).to_have_attribute("aria-checked", "true", timeout=12000)
+        print("PASS independent profile switches, unsupported, pending and confirmed states")
         await page.click('[data-control="pause"]')
         await expect(page.locator(".outcome")).to_contain_text("Waiting for worker")
         await expect(page.locator('[data-control="pause"]')).to_be_disabled()

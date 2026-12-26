@@ -2,7 +2,7 @@
 
 The companion PDF records the Phase 8 snapshot at `f77645a`. This Markdown
 guide includes continuous execution, observability, desktop hosts, native
-background services, provider ownership and the Phase 15 dashboard controls.
+background services, provider ownership and Phase 16 execution profiles.
 
 ## 1. Purpose and scope
 
@@ -24,7 +24,10 @@ flowchart TD
     W[Linux worker agent] -->|Outbound HTTP: heartbeat, claim, result| C
     P[Local provider controls] -->|Local settings and IPC| W
     W -->|Unix socket API| E[Podman or Docker]
-    E -->|Create and constrain| J[Workload container]
+    E -->|standard| O[crun or runc]
+    E -->|sandboxed via Libpod only| G[Verified runsc]
+    O --> J[Restricted workload]
+    G --> J
     E -->|Pull missing image| I[Image registry]
 ```
 
@@ -166,10 +169,42 @@ Example: a host has 12 logical CPUs, contributes 8, and has 5 reserved. Its allo
 
 Reservations use PostgreSQL `NUMERIC` CPU values and integer MiB memory. Job CPU requests and worker contributions are stored as floating-point values; claim code converts to decimal for reservation arithmetic and checks the float boundary again. Heartbeats never overwrite the reservation ledger.
 
+### Execution profile negotiation
+
+```mermaid
+flowchart LR
+    L[Local profile ceiling] --> P[Permitted intersection]
+    R[Remote selection if present] --> P
+    P --> A[Effective intersection]
+    T[Linux capability check] --> A
+    A --> H[Authenticated heartbeat]
+    H --> C[Locked claim query]
+    Q[Current claim profile set] --> C
+    C --> V[Worker checks policy and OCI identity]
+    V -->|Match| S[Start]
+    V -->|Mismatch| F[Clean up without launch]
+```
+
+Migration `0009` stores the current profile report in worker JSONB, the
+required profile on jobs and attempts, and nullable actual profile and OCI
+runtime on attempts. Heartbeat and claim are independent compatibility gates.
+An omitted report clears prior capability evidence. Older clients only qualify
+for standard work. Remote changes use the same versioned mailbox and atomic
+provider file as contribution limits. The agent checks permission again after
+image acquisition, start reporting and final engine verification.
+
+A sandbox reservation covers all charged execution, including the user-space
+kernel, filesystem gofer and tmpfs pages. CPU quota, memory, zero additional
+swap and 64 host tasks apply to that group. Adding a second sandbox allowance
+would double-count those resources. The request is a ceiling, so an application
+may need a larger request under runsc. Reserve additional host headroom by
+setting provider contribution below machine capacity. The engine, monitoring
+agent, image storage and OS can consume resources outside workload cgroups.
+
 ### Scheduling transaction
 
 1. Lock the requesting worker row and reload its current contribution and capabilities.
-2. Require effective state `HEALTHY`, compatible runtime, and sufficient unreserved CPU and memory. A single-attempt claim also checks for an active attempt under this lock.
+2. Require effective state `HEALTHY`, compatible runtime and execution profile, and sufficient unreserved CPU and memory. A single-attempt claim also checks for an active attempt under this lock.
 3. Select the oldest fitting `QUEUED` job, ordered by creation time then ID, using `FOR UPDATE SKIP LOCKED`.
 4. Create a numbered `LEASED` attempt, its allocation, and a persisted lease deadline; mark the job `RUNNING`.
 5. Commit all assignment changes before returning the assignment.
@@ -192,11 +227,11 @@ erDiagram
 | Entity | Important fields and invariants |
 | --- | --- |
 | `workers` | UUID, token hash, reported state, last heartbeat, physical/contributed resources, JSONB executor and engine capabilities, telemetry. Reserved amounts are derived from allocations. |
-| `jobs` | Image, command array, runtime, requested resources, timeout, maximum attempts, state and timestamps. Nullable `owner_id` is reserved for future identity and is not a client field. |
+| `jobs` | Image, command array, runtime, execution profile, requested resources, timeout, maximum attempts, state and timestamps. Nullable `owner_id` is reserved for future identity and is not a client field. |
 | `job_attempts` | Job/worker foreign keys, unique `(job_id, attempt_number)`, engine, lease deadline, outcome, timestamps and bounded output tails. Active attempts must have a lease deadline. |
 | `worker_allocations` | Attempt ID is the primary key, allowing at most one allocation per attempt; worker foreign key and positive finite CPU/memory reservations. |
 
-Capabilities live on `workers`. Apply Alembic migration `0008` before starting the controller.
+Capabilities live on `workers`. Apply Alembic migration `0009` before starting the controller.
 
 The API uses JSON over HTTP. Define `W = /v1/workers/{worker_id}` and `A = W/attempts/{attempt_id}` for the table below.
 
@@ -247,6 +282,18 @@ sequenceDiagram
 ```
 
 The worker checks the configured Podman socket's [compatible API](https://github.com/containers/podman/blob/v4.9.3/pkg/api/handlers/compat/info.go#L117-L124) for `Rootless: true` during capability detection and again at selection. Missing, false or malformed values disqualify Podman. Automatic selection can fall back to Docker Engine. Explicit engine choices never fall back. Reconciliation and local cleanup retain access to previously owned workloads even when a socket no longer qualifies for new work.
+
+For sandboxed work, automatic engine fallback is disabled. On the validation
+guest, Podman 6.2.1 accepted compatible create with `HostConfig.Runtime=runsc`
+but created a crun container. Compatible inspect returned `oci`. Native create
+with `oci_runtime=runsc` correctly rejected the missing runtime. This differs
+from [upstream compatible create](https://github.com/containers/podman/blob/main/pkg/api/handlers/compat/containers_create.go).
+The adapter translates the fixed create policy into [Libpod fields](https://github.com/containers/podman/blob/main/pkg/specgen/specgen.go)
+and checks [native OCIRuntime](https://docs.podman.io/en/latest/markdown/podman-container-inspect.1.html),
+immutable ID and empty capability sets. Compatible policy inspection, attach,
+start, wait, termination and ownership-checked deletion remain shared.
+Only a successful local probe enables a sandbox capability. Neither an engine
+runtime listing nor output supplied by a job establishes isolation.
 
 The worker uses a cached image if present, otherwise requests a pull with a bounded deadline. It pins the local image ID for creation, rejects image-declared volumes, creates the container without starting it, verifies restrictions, and attaches output before reporting start. The actual engine start follows the accepted start report. Thus job `RUNNING` means assigned, while even attempt `RUNNING` has a short pre-launch interval; neither timestamp is an independent measurement of application readiness.
 
@@ -301,7 +348,7 @@ Execution has at-least-once semantics: a completed workload with an unrecorded r
 
 ## 7. Local provider authority
 
-Provider settings persist in a per-worker `provider.json`, with owner-only directory/file permissions and atomic replacement. They contain participation, contribution and a stop sequence, not credentials. A same-user Unix socket communicates with a live execution session. These mechanisms require no controller token for local commands.
+Provider settings persist in a per-worker `provider.json`, with owner-only directory/file permissions and atomic replacement. They contain participation, contribution, profile authorization, sandbox evidence and a stop sequence. Credentials stay separate. A same-user Unix socket communicates with a live execution session. These mechanisms require no controller token for local commands.
 
 Pause and drain block new work while admitted jobs finish. Resume allows claims when runtime health and capacity permit. In `run`, resource reductions preempt the active attempt if it no longer fits. `stop-all` publishes PAUSED and advances the stop sequence before inspecting live sessions. The worker checks this sequence on admission and before launch, and a concurrent resume waits for stop-all's local reclaim to finish.
 
@@ -312,7 +359,7 @@ SIGINT and SIGTERM stop the `run` loop and reclaim its active container. Local c
 | Boundary | Implemented protection | Remaining limitation |
 | --- | --- | --- |
 | Worker to controller | Random bearer, credential revocation, private inventory and assignment ownership checks | No credential rotation, hardware attestation or requester accounts |
-| Workload to host | UID/GID 65532, no privileged mode, all capabilities dropped, no-new-privileges, no host binds/devices/namespaces, read-only root | Containers share the host kernel; this is not a hostile multi-tenant security guarantee |
+| Workload to host | UID/GID 65532, no privileged mode, all capabilities dropped, no-new-privileges, no host binds/devices/namespaces, read-only root | Standard containers share the host kernel. Experimental gVisor isolation provides no public multi-tenant safety guarantee. |
 | Resource consumption | CPU quota, memory/swap policy, 64 PID limit, bounded tmpfs and timeout | Image acquisition/cache disk growth is not comprehensively quota-managed |
 | Network | Workload network mode `none`; engine socket is not exposed inside workload | Host/engine still needs controller/registry connectivity |
 | Output | 64 KiB UTF-8 tail per stream, truncation flags, engine logging disabled, 800 KiB attempt-body cap | No durable full logs or artifact storage |
@@ -351,4 +398,4 @@ The source manifest below identifies the reviewed implementation. Read paths at 
 | Execution and controls | `worker/main.py`, `worker/agent/claim.py`, `execution.py`, `worker/executors/`, `worker/preemption/control.py` |
 | Local topology and checks | `docker-compose.yml`, `pyproject.toml`, `Makefile`, `local_test/README.md`, `docs/development.md` |
 
-This was a source review, not a new runtime test run. Update this document when routes, state transitions, reservation ownership, timing policy, runtime isolation or deployment topology change. Keep intended behavior and implemented behavior separately labeled.
+Update this document when routes, state transitions, reservation ownership, timing policy, runtime isolation or deployment topology change. Keep intended behavior and implemented behavior separately labeled.

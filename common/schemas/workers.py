@@ -5,6 +5,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from common.schemas.profiles import ExecutionProfiles
 from common.schemas.controls import ControlRecord, ControlResult, ControlSnapshot
 from common.schemas.reconciliation import MAX_ATTEMPTS
 from common.schemas.states import WorkerState
@@ -84,6 +85,7 @@ class RuntimeCapabilities(BaseModel):
     executors: ExecutorCapabilities
     container_engines: ContainerEngines
     healthy: bool
+    execution_profiles: ExecutionProfiles
 
 
 class WorkerHeartbeat(BaseModel):
@@ -101,10 +103,17 @@ class WorkerHeartbeat(BaseModel):
     active_attempt_ids: list[UUID] = Field(default_factory=list, max_length=MAX_ATTEMPTS)
     control: ControlSnapshot | None = None
     control_result: ControlResult | None = None
+    execution_profiles: ExecutionProfiles | None = None
     container_engines: ContainerEngines | None = None
 
     @model_validator(mode="after")
     def validate_capabilities(self):
+        profiles = self.execution_profiles
+        if profiles and profiles.supported and (not self.container_engines or not getattr(self.container_engines, profiles.engine)):
+            raise ValueError("Profiles require the corresponding engine capability")
+        if self.control and self.control.local_profiles is not None:
+            if not profiles or not profiles.permitted <= self.control.local_profiles:
+                raise ValueError("Profile permissions exceed local authorization")
         if self.control and (self.control.cpu_limit > self.resources.cpu_physical
                              or self.control.memory_limit_mb > self.resources.memory_physical_mb):
             raise ValueError("Remote limits exceed physical capacity")
@@ -120,6 +129,7 @@ class WorkerStatus(WorkerView):
     resources: ResourceSnapshot | None
     telemetry: Telemetry | None
     executors: ExecutorCapabilities
+    execution_profiles: ExecutionProfiles | None = None
     container_engines: ContainerEngines | None
 
 

@@ -245,3 +245,79 @@ expiry and revocation in a temporary PostgreSQL schema. On Linux use
 `make test-accounts-live` with the matching example images to test revocation
 during execution and real lease recovery. See the
 [Phase 13 setup](../docs/development.md#phase-13-accounts-and-enrollment-tests).
+
+## Execution profiles
+
+`make test-profiles` runs focused worker tests and the accounts suite in a
+temporary PostgreSQL schema. This covers all four permission sets, stale
+authorization, missing and unusable runsc, legacy heartbeats and claims,
+concurrent profile selection, preemption, expiry and ledger release without
+gVisor. `make test-dashboard` adds Chrome coverage with Playwright installed.
+`make test-continuous-unit` includes the worker tests without PostgreSQL.
+
+For the optional Linux path see [runtime preparation](../docs/architecture/operations.md#optional-gvisor).
+Use rootless Podman and a trusted checkout. Build the images explicitly.
+These targets never install runsc or edit engine settings.
+
+```bash
+make examples-build-podman
+make check-sandbox
+make dev-migrate
+MESHCOMPUTE_LAB_URL=http://127.0.0.1:8007 make test-sandbox
+```
+
+The check needs only the local success image and engine. A missing or
+unusable runtime exits nonzero with a reason. `test-sandbox` needs an idle,
+migrated loopback PostgreSQL lab, a free controller port and all examples.
+It owns a temporary controller and uses separate saved lab identities.
+It runs the six examples through both profiles, checks exit/output and argv,
+timeout, host cgroup limits, profile changes during renewal, stop-all, hard
+death, backdated lease expiry and ownership-checked cleanup. The diagnostic
+checks identity, tmpfs, read-only root, network, engine policy, and sandbox
+and gofer accounting on the host. For the standard half alone use
+`.venv/bin/python -m local_test.sandbox --standard-only`.
+The tests retain terminal history. Keep the lab URL and database consistent.
+
+## Sandbox benchmark
+
+Run on an otherwise idle Linux execution host. No database or controller
+is required. Prebuild the success image with `make examples-build-podman`.
+Keep power settings, VM resources, engine and runtime configuration fixed.
+
+```bash
+make benchmark-sandbox
+make benchmark-sandbox BENCHMARK_ARGS="--iterations 20 --warmups 2 --output comparison.json"
+make benchmark-sandbox BENCHMARK_ARGS="--standard-only --iterations 20 --output baseline.json"
+```
+
+The comparison requires a passing diagnostic. The explicit baseline option
+measures standard execution only. There is no automatic fallback. All runs
+use the same cached image ID, commands and fixed inputs, 0.5 CPU, 256 MiB,
+no extra swap and 64 host tasks. Each workload warms up once by default,
+then runs five measured iterations per profile sequentially, alternating
+profile order. Tests cover startup, fixed arithmetic, seeded Monte Carlo,
+memory copies, tmpfs file operations and system calls.
+
+The console shows medians and nearest-rank p95 when there are at least
+20 valid observations. JSON includes metadata, individual samples, success
+fractions and summaries. Positive overhead means a higher measurement
+for sandboxed work, calculated as 100 × (sandbox median / standard median − 1).
+A dash or null means unavailable. Failed samples count toward the completion
+rate and are excluded from timing summaries. A failed warm-up or unconfirmed
+cleanup stops the run. The default report is `sandbox-benchmark.json`.
+
+- Startup measures create through receipt of the first attached Python marker.
+  Completion measures create through the final work marker. Both include
+  policy verification and attach latency. Neither includes pulls, queueing,
+  lease traffic, the post-work sampling delay, exit polling or cleanup.
+- CPU is host cgroup `usage_usec` through the completion sample. Peak is
+  `memory.peak` at that sample. Idle is `memory.current` in the minimal
+  workload during the 400 ms post-work dwell, including the idle interpreter.
+  These metrics include charged sandbox processes, file cache and tmpfs,
+  and exclude engine or host costs outside the group. Very short work can
+  finish before the first inspection. Kernel accounting can lag.
+- Cleanup times the separate engine removal and stream shutdown after exit.
+  File tests measure tmpfs, not physical disk throughput. VM contention,
+  thermal throttling and application compatibility can dominate the results.
+  Record the platform with `--platform` if it is known but absent from runsc
+  arguments. This is report metadata only. A missing platform stays null.

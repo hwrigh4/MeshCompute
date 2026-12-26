@@ -175,7 +175,16 @@ export function details(device, now) {
   pair("Last heartbeat", date(device.last_heartbeat));
   pair("Agent version", device.agent_version);
   pair("Architecture", device.cpu_architecture);
-  pair("Container engine", engines(device));
+  const profiles = device.execution_profiles;
+  pair("Container engine", profiles?.engine || engines(device));
+  if (profiles) {
+    pair("Rootless", profiles.rootless == null ? "Unknown" : profiles.rootless ? "Yes" : "No");
+    pair("Available profiles", profiles.supported.join(", ") || "None");
+    pair("Enabled profiles", profiles.effective.join(", ") || "None");
+    pair("gVisor", profiles.supported.includes("sandboxed") ? "Verified locally" : "Unavailable");
+  } else {
+    pair("Execution profiles", "No profile report");
+  }
   const r = device.resources;
   if (r) {
     const stats = usage(device, now);

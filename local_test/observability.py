@@ -32,10 +32,12 @@ def samples(body, secrets=()):
     for secret in secrets:
         assert str(secret) not in body, 'Sensitive/high-cardinality value in metrics'
     result = {}
-    allowed = {'state', 'engine', 'reason', 'outcome', 'operation', 'le'}
+    allowed = {'state', 'engine', 'reason', 'outcome', 'operation', 'le', 'execution_profile', 'oci_runtime'}
     domains = {
         'state': {'REGISTERING', 'HEALTHY', 'DEGRADED', 'PAUSED', 'DRAINING', 'OFFLINE', 'REVOKED',
                   'QUEUED', 'RUNNING', 'SUCCEEDED', 'FAILED', 'CANCELLED', 'TIMED_OUT', 'LOST', 'PREEMPTED'},
+        'execution_profile': {'standard', 'sandboxed'},
+        'oci_runtime': {'crun', 'runc', 'runsc', 'unknown'},
         'engine': {'podman', 'docker', 'none'},
         'reason': {'worker_ineligible', 'worker_busy', 'insufficient_capacity', 'no_fitting_job', 'attempt_limit',
                    'auth', 'conflict', 'server', 'invalid', 'WORKLOAD_MISSING', 'LEASE_EXPIRED'},

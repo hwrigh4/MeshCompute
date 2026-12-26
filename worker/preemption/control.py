@@ -16,6 +16,7 @@ import httpx
 from pydantic import BaseModel, ConfigDict, Field
 
 from common.logging import event
+from common.schemas.profiles import Profile, STANDARD
 from common.schemas.controls import ControlSnapshot
 
 
@@ -38,6 +39,16 @@ class ProviderState(BaseModel):
     # Retain the provider's local maximum while a remote reduction is in force.
     local_cpu: float | None = Field(default=None, ge=0)
     local_memory_mb: int | None = Field(default=None, ge=0)
+    local_profiles: frozenset[Profile] = STANDARD
+    remote_profiles: frozenset[Profile] | None = None
+    sandbox_fingerprint: str | None = None
+    sandbox_failure: str | None = None
+
+    @property
+    def permitted(self):
+        if self.remote_profiles is None:
+            return self.local_profiles
+        return self.local_profiles & self.remote_profiles
 
     @property
     def local_hold(self):
@@ -51,13 +62,13 @@ class ProviderState(BaseModel):
 
     def snapshot(self, version, resources):
         cpu, memory = self.local_limits
-        return ControlSnapshot(version=version, local_hold=self.local_hold,
+        return ControlSnapshot(version=version, local_hold=self.local_hold, local_profiles=self.local_profiles,
                                cpu_limit=min(cpu, resources.cpu_physical),
                                memory_limit_mb=min(memory, resources.memory_physical_mb))
 
     @property
     def accepts_work(self):
-        return self.participation == 'HEALTHY' and self.cpu > 0 and self.memory_mb > 0
+        return bool(self.permitted) and self.participation == 'HEALTHY' and self.cpu > 0 and self.memory_mb > 0
 
 
 class ControlStore:
@@ -137,7 +148,15 @@ class ControlStore:
         finally:
             Path(name).unlink(missing_ok=True)
 
-    def update(self, action, cpu=None, memory=None, *, expected_revision=None):
+    def record_sandbox(self, fingerprint, failure=None):
+        with self.lock():
+            state = self.read()
+            state.sandbox_fingerprint = fingerprint
+            state.sandbox_failure = failure
+            state.revision += 1
+            self.write(state)
+
+    def update(self, action, cpu=None, memory=None, *, profiles=None, expected_revision=None):
         with self.lock():
             state = self.read()
             remote = expected_revision is not None
@@ -151,6 +170,15 @@ class ControlStore:
                 values['remote_hold'] = remote and not state.local_hold and action != 'resume'
             if action == 'stop-all':
                 values['stop_sequence'] += 1
+            if action == 'profiles':
+                if profiles is None:
+                    raise ValueError('Missing execution profiles')
+                if remote:
+                    if not set(profiles) <= state.local_profiles:
+                        raise LocalOverride('Profile exceeds local authorization')
+                    values.update(remote_profiles=profiles)
+                else:
+                    values.update(local_profiles=profiles, remote_profiles=None)
             if action == 'resources':
                 if remote:
                     values['local_cpu'], values['local_memory_mb'] = state.local_limits
@@ -234,6 +262,8 @@ class LiveAttempt:
     def blocked(self, state, *, admitting=False):
         if state.stop_sequence != self.stop_sequence:
             self.preempt('stop_all')
+        elif admitting and self.assignment.execution_profile not in state.permitted:
+            self.preempt('profile_permission')
         elif admitting and not state.accepts_work:
             self.preempt('participation')
         elif (self.continuous or admitting) and (
@@ -266,20 +296,20 @@ async def live_status(settings):
         return None
 
 
-async def command(settings, action, cpu=None, memory=None):
+async def command(settings, action, cpu=None, memory=None, *, profiles=None):
     store = ControlStore(settings)
     if action == 'status':
-        return await apply_command(settings, store, action, cpu, memory)
+        return await apply_command(settings, store, action, cpu, memory, profiles=profiles)
     async with store.command_lock():
-        return await apply_command(settings, store, action, cpu, memory)
+        return await apply_command(settings, store, action, cpu, memory, profiles=profiles)
 
 
-async def apply_command(settings, store, action, cpu, memory, *, expected_revision=None):
+async def apply_command(settings, store, action, cpu, memory, *, profiles=None, expected_revision=None):
     """The caller holds command_lock for mutations. Only remote actions pass a revision."""
     # Publish PAUSED and advance the stop sequence before looking for a live
     # session. In-flight claims must see the fence even if they have no socket yet.
     state = store.read() if action == 'status' else store.update(
-        action, cpu, memory, expected_revision=expected_revision,
+        action, cpu, memory, profiles=profiles, expected_revision=expected_revision,
     )
     connection = None
     if action == 'stop-all':
@@ -320,9 +350,12 @@ async def apply_command(settings, store, action, cpu, memory, *, expected_revisi
                 reachable = (await client.get(str(settings.controller_url).rstrip('/') + '/health')).status_code == 200
         except httpx.HTTPError:
             pass
-        print(json.dumps({'worker_id': str(settings.id), **state.model_dump(),
+        print(json.dumps({'worker_id': str(settings.id), **state.model_dump(mode='json', exclude={'sandbox_fingerprint'}),
+                          'permitted_profiles': sorted(state.permitted),
                           'configured_engine': settings.container_engine, 'controller_reachable': reachable,
                           'active_local_session': await live_status(settings)}, indent=2))
+    elif action == 'profiles' and expected_revision is None:
+        print('Locally permitted profiles:', ', '.join(sorted(state.permitted)) or 'none')
     elif expected_revision is None:
         print(f'Local {state.participation}: {state.cpu} CPU / {state.memory_mb} MiB. '
               'Live heartbeat will advertise changes.')

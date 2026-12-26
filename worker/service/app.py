@@ -18,7 +18,7 @@ from uuid import UUID
 import zipfile
 
 from worker import host
-from worker.main import CONTROLS, REJECTED_EXIT
+from worker.main import profile_arguments, CONTROLS, REJECTED_EXIT
 from worker.service import accounts, credentials, managers
 
 
@@ -89,6 +89,8 @@ def arguments(argv):
         install.add_argument('--distro', required=True, help='Existing WSL2 distribution')
     for action in ('start', 'stop', 'restart', 'uninstall', 'upgrade', 'doctor', *CONTROLS):
         command = sub.add_parser(action)
+        if action == 'profiles':
+            profile_arguments(command)
         if action == 'resources':
             resources = command
     for command in (install, resources):
@@ -97,6 +99,8 @@ def arguments(argv):
     if argv == ['_run']:
         return argparse.Namespace(action='_run')
     args = parser.parse_args(argv)
+    if args.action == 'profiles' and not (args.allow or args.none):
+        parser.error('profiles requires --allow PROFILE ... or --none')
     if args.action in ('install', 'resources'):
         if not math.isfinite(args.cpu) or args.cpu < 0 or args.memory < 0:
             parser.error('CPU and memory must be finite and nonnegative')
@@ -341,6 +345,8 @@ def run(args):
         print('Background service enabled. Check mesh-service status.')
     elif args.action == 'stop':
         print('Background service stopped and login startup disabled.')
+    elif args.action == 'profiles':
+        dispatch(directory, ['profiles', '--none'] if args.none else ['profiles', '--allow', *args.allow])
     elif args.action == 'resources':
         dispatch(directory, ['resources', '--cpu', str(args.cpu), '--memory', str(args.memory)])
     else:

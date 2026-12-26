@@ -93,6 +93,10 @@ async def _heartbeats(settings, executor, ready, reconnect, *, continuous=False)
                     cpu_architecture=platform.machine(),
                     resources=resources, telemetry=telemetry, executors=capabilities.executors,
                     container_engines=capabilities.container_engines,
+                    execution_profiles=capabilities.execution_profiles.model_copy(update={
+                        'permitted': state.permitted,
+                        'effective': capabilities.execution_profiles.supported & state.permitted,
+                    }),
                     **controls.outgoing(state, resources),
                 )
                 sent_at = time()

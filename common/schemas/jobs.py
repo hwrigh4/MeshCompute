@@ -4,6 +4,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
+from common.schemas.profiles import Profile
 from common.schemas.states import JobState
 
 NonemptyName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=128)]
@@ -22,6 +23,7 @@ class JobSubmission(BaseModel):
 
     name: NonemptyName
     runtime: Literal["container"]
+    execution_profile: Profile = "standard"
     image: ImageReference
     # Preserve argv exactly, including empty arguments and meaningful whitespace.
     command: list[str] = Field(min_length=1)
@@ -36,6 +38,7 @@ class JobView(BaseModel):
     id: UUID
     name: str
     runtime: str
+    execution_profile: Profile
     image: str
     command: list[str]
     cpu_requested: float

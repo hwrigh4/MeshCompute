@@ -93,6 +93,23 @@ an opaque UUID `version`, a boolean `local_hold` and the allowed maximums
 `pause`, `resume`, `drain` and `stop-all` send only `version` and `action`.
 For `resources`, include both numeric limits.
 
+For `profiles`, send the replacement set as an array. An empty array disables
+new assignments. The requested set must be a subset of the current
+`control.local_profiles`. Older agents omit this ceiling and cannot receive
+profile changes. A profile can be permitted while unavailable. Only effective
+profiles qualify for scheduling. Changes use the same delivery and acknowledgement
+states below and leave running jobs alone.
+
+```json
+{
+  "version": "f9ceebeb-4b24-491c-9871-6133cc9a6b7f",
+  "action": "profiles",
+  "profiles": ["sandboxed"]
+}
+```
+
+An example resource change follows.
+
 ```json
 {
   "version": "f9ceebeb-4b24-491c-9871-6133cc9a6b7f",
@@ -213,9 +230,25 @@ Representative request:
     "podman": true,
     "docker": false
   },
+  "execution_profiles": {
+    "engine": "podman",
+    "rootless": true,
+    "supported": ["standard"],
+    "permitted": ["standard", "sandboxed"],
+    "effective": ["standard"],
+    "diagnostics": {"sandboxed": "Podman has no executable runsc runtime."}
+  },
   "active_attempt_ids": []
 }
 ```
+
+The optional `execution_profiles` object appears on worker and device views.
+Its arrays are sets. Effective must equal supported intersected with permitted.
+If a control ceiling is present, permitted must stay within it. The reported
+engine must be usable for supported profiles. Podman must be rootless and
+Docker may only advertise standard. Engine and rootless may be unknown when
+unavailable. An omitted report replaces any earlier report with legacy
+standard-only eligibility, still subject to health, engine and resource checks.
 
 Worker-reported reserved fields are not the controller allocation authority.
 
@@ -240,6 +273,12 @@ Continuous workers use this guard. The controller checks it inside the same
 transaction and worker row lock used for allocation. An empty or omitted body
 keeps the resource-based claim behavior.
 
+Add `"execution_profiles": ["standard", "sandboxed"]` to indicate which
+assignments the claiming process accepts. The scheduler intersects this with
+the last heartbeat's effective set before ordering and locking jobs. Omission
+allows standard only, even on an identity with sandbox capability. An empty
+set gives HTTP 204.
+
 Returns:
 
 - HTTP 200 with a `WorkAssignment`
@@ -253,6 +292,7 @@ Representative response:
   "attempt_id": "00000000-0000-0000-0000-000000000000",
   "job_id": "00000000-0000-0000-0000-000000000000",
   "runtime": "container",
+  "execution_profile": "standard",
   "image": "localhost/meshcompute-success:dev",
   "command": ["python", "/app/main.py"],
   "resources": {
@@ -280,6 +320,7 @@ Request:
 {
   "name": "monte-carlo",
   "runtime": "container",
+  "execution_profile": "sandboxed",
   "image": "localhost/meshcompute-monte-carlo:dev",
   "command": ["python", "/app/main.py"],
   "resources": {
@@ -293,7 +334,11 @@ Request:
 
 Response: HTTP 201 with a `JobView`.
 
-Current requester runtime is only `container`.
+The only runtime is `container`. `execution_profile` defaults to `standard` in
+the trusted lab. `sandboxed` requires gVisor on every attempt. Unsupported names,
+engine choices, binary paths and runtime flags are rejected with HTTP 422.
+Job views and assignments include the resolved requirement. CPU and memory
+are total cgroup limits including sandbox overhead.
 
 ### GET /v1/jobs
 
@@ -334,7 +379,7 @@ Representative fields:
 - `worker_id`
 - `attempt_number`
 - `state`
-- `container_engine`
+- `requested_profile`, nullable `actual_profile`, `container_engine` and `oci_runtime`
 - `created_at`
 - `started_at`
 - `completed_at`
@@ -366,11 +411,19 @@ Request:
 
 ```json
 {
-  "container_engine": "podman"
+  "container_engine": "podman",
+  "actual_profile": "sandboxed",
+  "oci_runtime": "runsc"
 }
 ```
 
-The same worker may repeat an identical start request idempotently.
+The worker reports the verified configuration just before asking the engine
+to start. This records selection even if the engine subsequently fails.
+`actual_profile` defaults to standard for old clients. Standard starts may
+report `crun`, `runc`, or omit runtime evidence. Sandboxed starts must report
+Podman and `runsc`. Mismatched requirements or conflicting replays return
+409. Identical replays are idempotent. Unstarted preparation failures and
+pre-migration attempts have no inferred runtime evidence.
 
 Expired leases cannot be started.
 

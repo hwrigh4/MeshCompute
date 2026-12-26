@@ -1,7 +1,7 @@
 from datetime import datetime
 from uuid import UUID, uuid4
 
-from sqlalchemy import DateTime, Enum, Float, Index, Integer, String, func
+from sqlalchemy import CheckConstraint, DateTime, Enum, Float, Index, Integer, String, func
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -11,12 +11,16 @@ from controller.models.base import Base
 
 class Job(Base):
     __tablename__ = "jobs"
-    __table_args__ = (Index("ix_jobs_state_created_at_id", "state", "created_at", "id"),)
+    __table_args__ = (
+        Index("ix_jobs_state_created_at_id", "state", "created_at", "id"),
+        CheckConstraint("execution_profile IN ('standard','sandboxed')", name="ck_jobs_profile"),
+    )
 
     id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
     # Reserved for a future requester identity; never accepted from the public API.
     owner_id: Mapped[UUID | None]
     name: Mapped[str] = mapped_column(String(128))
+    execution_profile: Mapped[str] = mapped_column(String(16), server_default="standard")
     runtime: Mapped[str] = mapped_column(String(32))
     image: Mapped[str] = mapped_column(String(2048))
     command: Mapped[list[str]] = mapped_column(JSONB)

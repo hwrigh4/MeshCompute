@@ -36,11 +36,21 @@ def locked(session: Session, worker_id: UUID, attempt_id: UUID):
 def start(session, worker_id, attempt_id, payload: AttemptStart):
     attempt, job = locked(session, worker_id, attempt_id)
     now = require_live_lease(session, attempt)
+    sandbox = payload.actual_profile == "sandboxed"
+    if (payload.actual_profile != attempt.requested_profile
+            or sandbox != (payload.oci_runtime == "runsc")
+            or (sandbox and payload.container_engine != "podman")):
+        raise HTTPException(409, 'Execution environment does not match requested profile')
     if attempt.state == AttemptState.RUNNING and attempt.container_engine == payload.container_engine:
+        # Older standard clients may replay only the engine. Never rewrite evidence.
+        if payload.oci_runtime is not None and payload.oci_runtime != attempt.oci_runtime:
+            raise HTTPException(409, 'Conflicting runtime')
         return attempt
     if attempt.state != AttemptState.LEASED or job.state != JobState.RUNNING:
         raise HTTPException(409, 'Attempt cannot start in its current state')
     attempt.state = AttemptState.RUNNING
+    attempt.actual_profile = payload.actual_profile
+    attempt.oci_runtime = payload.oci_runtime
     attempt.container_engine = payload.container_engine
     attempt.started_at = now
     if job.started_at is None:

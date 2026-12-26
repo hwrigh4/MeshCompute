@@ -7,7 +7,7 @@ be shared by several identities. Revoking a device disables that UUID.
 ## Prepare the controller and launcher
 
 Back up PostgreSQL and stop old controllers before running `alembic upgrade head`.
-Revision `0008` adds remote control state to each worker and preserves existing
+Revision `0009` records execution profiles. Revision `0008` adds remote control state to each worker and preserves existing
 credentials, jobs and allocations. Upgrade the controller before the workers.
 Existing unowned workers can be linked once. Run the new controller
 on a trusted network. Use HTTPS outside a loopback lab. Job and attempt APIs
@@ -67,6 +67,7 @@ heartbeat less than 15 seconds old before offering controls.
 | **Drain** | Finish the current job and stay in the draining state until resumed. |
 | **Resume** | Allow new work when the runtime is healthy and both limits are positive. |
 | **Edit limits** | Set both logical CPUs (fractions allowed) and whole MiB. A job that no longer fits is preempted. Zero for either limit blocks new jobs. |
+| **Execution profiles** | Restrict or restore new assignments within the locally approved set. |
 | **Stop all** | After confirmation, pause and reclaim this worker's workloads. Interrupted jobs can retry under their existing retry policy. |
 
 **Local choices take priority.** A local pause, drain or stop-all requires
@@ -88,6 +89,42 @@ trying again. An expired request was never sent. An unconfirmed request
 may have taken effect. Check the device locally after a failure or an
 uncertain result. For immediate reclamation, run `mesh-service stop-all`
 on the device, even if the controller is offline.
+
+### Execution profiles
+
+**Standard containers** have lower execution overhead and are intended for
+trusted workloads. **Sandboxed containers** add isolation through gVisor,
+with potentially higher resource usage. Only standard is authorized by
+default, including after an upgrade. Both require non-sensitive workloads.
+
+Use the worker's existing ID and state directory. Each local command replaces
+the authorization set and clears earlier dashboard restrictions. Pick one.
+
+| New work to accept | Local command |
+| --- | --- |
+| Standard only | `mesh-worker profiles --allow standard` |
+| Sandboxed only | `mesh-worker profiles --allow sandboxed` |
+| Both | `mesh-worker profiles --allow standard sandboxed` |
+| Neither | `mesh-worker profiles --none` |
+
+Use `mesh-service` instead of `mesh-worker` for an installed service. Settings
+survive restart in the protected provider file inside Linux. `status` shows
+the local ceiling, remote restriction and resulting permissions. These
+commands work offline. Enabling sandbox permission alone cannot make it
+available. Follow the [gVisor check](architecture/operations.md#optional-gvisor)
+to verify the Linux environment separately.
+
+In device details, check **Rootless**, **Available profiles**, **Enabled profiles**
+and **gVisor**. Each switch shows confirmed eligibility, with a reason when
+unavailable. A disabled switch can also mean the local provider has withheld
+permission. Remote requests can narrow or restore locally authorized profiles.
+While a request is pending or sent, the existing selection stays visible.
+Wait for **Applied** and the updated heartbeat. If no profile is effective,
+the device can stay healthy and connected without taking work.
+
+Removing permission before launch preempts the assignment. An already
+running job continues until completion, timeout or an existing interruption
+such as stop-all. To reclaim resources immediately use `mesh-worker stop-all`.
 
 ### Manage credentials
 

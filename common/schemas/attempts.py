@@ -5,10 +5,10 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from common.schemas.profiles import Engine, OCIRuntime, Profile
 from common.schemas.states import AttemptState
 
 LOG_LIMIT = 64 * 1024
-Engine = Literal['podman', 'docker']
 FailureReason = Literal[
     'PROVIDER_PREEMPTED', 'ENGINE_UNAVAILABLE', 'IMAGE_PULL_FAILED', 'CONTAINER_CREATE_FAILED',
     'CONTAINER_START_FAILED', 'NONZERO_EXIT', 'TIMEOUT', 'RESULT_CAPTURE_FAILED',
@@ -19,6 +19,8 @@ FailureReason = Literal[
 class AttemptStart(BaseModel):
     model_config = ConfigDict(extra='forbid')
     container_engine: Engine
+    actual_profile: Profile = 'standard'
+    oci_runtime: OCIRuntime | None = None
 
 
 class AttemptResult(BaseModel):
@@ -63,6 +65,9 @@ class AttemptView(BaseModel):
     job_id: UUID
     worker_id: UUID
     attempt_number: int
+    requested_profile: Profile = 'standard'
+    actual_profile: Profile | None = None
+    oci_runtime: OCIRuntime | None = None
     state: AttemptState
     container_engine: Engine | None
     created_at: datetime

@@ -127,7 +127,7 @@ test-continuous:
 	$(PYTHON) -m local_test.continuous
 
 test-continuous-unit:
-	$(PYTHON) -m unittest local_test.test_continuous
+	$(PYTHON) -m unittest local_test.test_continuous local_test.test_profiles
 
 test-host-unit:
 	$(PYTHON) -m unittest local_test.test_host
@@ -147,3 +147,17 @@ test-dashboard:
 
 installer-linux installer-macos installer-windows installer-portable:
 	$(PYTHON) installers/build.py $(patsubst installer-%,%,$@)
+
+.PHONY: test-profiles check-sandbox test-sandbox benchmark-sandbox
+test-profiles:
+	$(PYTHON) -m unittest local_test.test_profiles
+	$(PYTHON) -m local_test.accounts
+
+check-sandbox:
+	$(PYTHON) -m local_test.sandbox --check
+
+test-sandbox:
+	$(PYTHON) -m local_test.sandbox
+
+benchmark-sandbox:
+	$(PYTHON) -m local_test.benchmark_sandbox $(BENCHMARK_ARGS)

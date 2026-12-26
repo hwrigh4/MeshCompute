@@ -109,6 +109,7 @@ def heartbeat(
         setattr(worker, field, getattr(payload.resources, field))
     worker.executors = payload.executors.model_dump()
     worker.container_engines = payload.container_engines.model_dump() if payload.container_engines else None
+    worker.execution_profiles = payload.execution_profiles.model_dump(mode="json") if payload.execution_profiles else None
     worker.telemetry = payload.telemetry.model_dump()
     session.flush()
     result = HeartbeatResponse(**worker_status(worker, now).model_dump(), control_request=request)
@@ -125,7 +126,7 @@ def claim(
     session: DatabaseSession,
     payload: Annotated[ClaimRequest | None, Body()] = None,
 ) -> WorkAssignment | Response:
-    assignment = claim_job(session, worker.id, single_attempt=payload.single_attempt if payload else False)
+    assignment = claim_job(session, worker.id, **(payload or ClaimRequest()).model_dump())
     if assignment is None:
         return Response(status_code=204)
     return assignment

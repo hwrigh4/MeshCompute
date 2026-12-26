@@ -1,6 +1,6 @@
 # MeshCompute at a glance
 
-The PDFs capture the [Phase 8 baseline](https://github.com/hwrigh4/MeshCompute/tree/f77645a5bc2ea6b5e456bd1b8bd99957db30d4a4). The Markdown guides cover changes through Phase 15.
+The PDFs capture the [Phase 8 baseline](https://github.com/hwrigh4/MeshCompute/tree/f77645a5bc2ea6b5e456bd1b8bd99957db30d4a4). The Markdown guides cover changes through Phase 16.
 
 MeshCompute runs non-sensitive container jobs on provider-owned Linux machines. Providers choose how much CPU and memory to contribute and can reclaim their resources. A central controller tracks assignments and retries interrupted work.
 
@@ -33,7 +33,10 @@ flowchart TB
 
         P -->|Pause, drain or stop-all| W
         W -->|Start, monitor and clean up| E
-        E -->|Run with CPU and memory limits| J
+        E -->|Standard| S[crun or runc]
+        E -->|Sandboxed on verified rootless Podman| G[gVisor runsc]
+        S --> J
+        G --> J
     end
 
     R -->|Submit job; check result| C
@@ -46,7 +49,7 @@ flowchart TB
 
 The provider can [request changes in the dashboard](../providers.md#remote-controls) and reclaim resources locally even when the controller is unavailable. Each provider machine runs its own worker and container engine. In the local lab, the controller, database and worker can all run on the same host.
 
-1. A requester submits an image, command, CPU/memory request and timeout.
+1. A requester specifies a profile (standard by default) and submits an image, command, CPU/memory request and timeout.
 2. A healthy worker asks for work; the controller atomically reserves capacity for the oldest compatible fitting queued job.
 3. The worker runs a restricted container while renewing its lease and sending separate heartbeats.
 4. After cleanup, the controller records the result and releases the reservation. Lost or preempted attempts requeue only while the attempt budget remains.
@@ -55,6 +58,7 @@ The provider can [request changes in the dashboard](../providers.md#remote-contr
 
 | Rule | Meaning |
 | --- | --- |
+| Profile eligibility | The claim and heartbeat must both permit the job's profile. The worker rechecks local permission and isolation before launch. |
 | Capacity = contribution minus reservations | CPU utilization is telemetry, not scheduling capacity. |
 | Heartbeats every 5 seconds | Health becomes degraded at 15 seconds and offline after 30 seconds without a heartbeat. |
 | Leases last 30 seconds; renew every 10 | Heartbeats do not renew ownership. Expired attempts are recovered by a scan approximately every 5 seconds. |

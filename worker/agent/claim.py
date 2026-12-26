@@ -3,7 +3,7 @@ import logging
 
 import httpx
 
-from common.schemas.assignments import WorkAssignment
+from common.schemas.assignments import ClaimRequest, WorkAssignment
 from worker.config import WorkerSettings
 from worker.preemption.control import ControlStore
 
@@ -16,7 +16,7 @@ class ClaimRejected(ClaimFailed):
     """The controller rejected authentication or the worker protocol."""
 
 
-async def claim_once(settings: WorkerSettings, *, single_attempt: bool = False) -> WorkAssignment | None:
+async def claim_once(settings: WorkerSettings, *, single_attempt: bool = False, executor=None) -> WorkAssignment | None:
     """Make one explicit claim; this function never launches or retries an assignment."""
     store = ControlStore(settings)
     if not store.read().accepts_work:
@@ -35,6 +35,15 @@ async def claim_once(settings: WorkerSettings, *, single_attempt: bool = False) 
     state = store.read()
     if not state.accepts_work:
         return None
+    profiles = state.permitted
+    if executor is not None and 'sandboxed' in profiles:
+        # The last confirmed heartbeat can predate a runtime failure or
+        # configuration change. Never use stale capacity for a subsequent claim.
+        profiles &= (await executor.capabilities()).execution_profiles.supported
+        state = store.read()
+        profiles &= state.permitted
+        if not profiles or not state.accepts_work:
+            return None
     try:
         async with httpx.AsyncClient(
             base_url=str(settings.controller_url).rstrip("/") + "/",
@@ -42,7 +51,9 @@ async def claim_once(settings: WorkerSettings, *, single_attempt: bool = False) 
             timeout=5, trust_env=False, follow_redirects=False,
         ) as client:
             sent = asyncio.get_running_loop().time()
-            request = {'json': {'single_attempt': True}} if single_attempt else {}
+            claim = ClaimRequest(single_attempt=single_attempt, execution_profiles=profiles)
+            body = claim.model_dump(mode='json', exclude_defaults=True)
+            request = {'json': body} if body else {}
             response = await client.post(f"v1/workers/{settings.id}/claim", **request)
             response.raise_for_status()
             if response.status_code == 204:

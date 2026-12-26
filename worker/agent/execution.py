@@ -1,6 +1,6 @@
 """Sequential assignment execution and bounded idempotent reporting."""
 import asyncio
-from contextlib import suppress
+from contextlib import contextmanager, suppress
 import logging
 import os
 import socket
@@ -122,7 +122,9 @@ async def execute_leased(settings, executor, assignment, store, live):
 
 async def _execute_assignment(settings, executor, assignment, lease, live, store):
     launched = None
-    context = dict(worker_id=settings.id, job_id=assignment.job_id, attempt_id=assignment.attempt_id)
+    profile = assignment.execution_profile
+    context = dict(worker_id=settings.id, job_id=assignment.job_id, attempt_id=assignment.attempt_id,
+                   execution_profile=profile)
     backend = None
     output = None
     result = AttemptResult(state=AttemptState.FAILED, failure_reason='ENGINE_UNAVAILABLE')
@@ -131,7 +133,7 @@ async def _execute_assignment(settings, executor, assignment, lease, live, store
     try:
         if live.blocked(store.read(), admitting=True):
             raise asyncio.CancelledError
-        backend = await executor.select()
+        backend = await executor.select(profile)
         backend.worker_id = settings.id
         result.container_engine = backend.engine
         live.engine = backend.engine
@@ -140,14 +142,22 @@ async def _execute_assignment(settings, executor, assignment, lease, live, store
         # Create (without launching) allows policy validation before start reporting.
         await backend.create(assignment, image)
         output = await backend.logs()
-        started_view = await report(settings, assignment, 'start', AttemptStart(container_engine=backend.engine), lease)
+        start = AttemptStart(container_engine=backend.engine, actual_profile=profile, oci_runtime=backend.oci_runtime)
+        started_view = await report(settings, assignment, 'start', start, lease)
         event(logger, 'attempt.started', **attempt_context(started_view))
-        lease.check()
-        if live.blocked(store.read()):
-            raise asyncio.CancelledError
+
+        def authorize_launch():
+            lease.check()
+            state = store.read()
+            if profile not in state.permitted:
+                live.preempt('profile_permission')
+            if live.blocked(state):
+                raise asyncio.CancelledError
+
+        authorize_launch()
         try:
             async with asyncio.timeout(assignment.timeout_seconds):
-                await backend.start()
+                await backend.start(authorize_launch)
                 launched = monotonic()
                 metrics.executions.labels(backend.engine).inc()
                 event(logger, "container.started", engine=backend.engine, **context)
@@ -183,9 +193,19 @@ async def _execute_assignment(settings, executor, assignment, lease, live, store
                     interrupted = not lease.lost and not live.preempted
                     await asyncio.shield(cleanup)
             except (ExecutionError, httpx.HTTPError, OSError, TimeoutError):
+                if profile == 'sandboxed':
+                    store.record_sandbox(None, 'Check sandbox cleanup before running refresh-profiles.')
                 raise CleanupUnconfirmed(f'Cleanup unresolved for attempt {assignment.attempt_id}; inspect its labeled container and controller reservation') from None
         if launched is not None:
-            metrics.execution_time.labels(backend.engine).observe(monotonic() - launched)
+            duration = monotonic() - launched
+            metrics.execution_time.labels(backend.engine).observe(duration)
+            metrics.profile_duration.labels(profile, backend.oci_runtime or 'unknown').observe(duration)
+        if profile == 'sandboxed' and (missing or result.failure_reason in (
+            'ENGINE_UNAVAILABLE', 'CONTAINER_CREATE_FAILED', 'CONTAINER_START_FAILED',
+            'RESULT_CAPTURE_FAILED', 'SECURITY_POLICY_UNSUPPORTED',
+        )):
+            metrics.sandbox_failures.inc()
+            store.record_sandbox(None, 'Sandbox failed. Run refresh-profiles locally.')
         observed(settings, assignment.attempt_id, False)
         live.cleaned = True
         live.cleanup_done.set()
@@ -212,7 +232,7 @@ async def _execute_assignment(settings, executor, assignment, lease, live, store
 
 
 async def claim_and_execute(settings, executor, *, continuous):
-    assignment = await claim_once(settings, single_attempt=continuous)
+    assignment = await claim_once(settings, single_attempt=continuous, executor=executor)
     if assignment is None:
         return None
     if continuous:
@@ -255,7 +275,8 @@ async def poll_work(settings, executor):
             await asyncio.sleep(settings.poll_interval_seconds)
 
 
-async def run_execution(settings, executor, *, continuous=False):
+@contextmanager
+def execution_lock(settings):
     # Linux abstract socket is an atomic process-lifetime lock, no credential or
     # runtime files. A second executor for this identity on this host must stop.
     lock = socket.socket(socket.AF_UNIX)
@@ -264,6 +285,13 @@ async def run_execution(settings, executor, *, continuous=False):
             lock.bind(f'\0meshcompute-work-{os.getuid()}-{settings.id}')
         except OSError:
             raise ReportingFailed('Another execution process owns this local worker identity') from None
+        yield
+    finally:
+        lock.close()
+
+
+async def run_execution(settings, executor, *, continuous=False):
+    with execution_lock(settings):
         ready = asyncio.Event()
         heartbeat = asyncio.create_task(run_agent(settings, executor, ready=ready, continuous=continuous))
 
@@ -299,8 +327,6 @@ async def run_execution(settings, executor, *, continuous=False):
                 heartbeat.cancel()
                 with suppress(asyncio.CancelledError):
                     await heartbeat
-    finally:
-        lock.close()
 
 
 async def work_once(settings, executor):

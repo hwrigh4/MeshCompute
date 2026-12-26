@@ -1428,3 +1428,12 @@ guest commands. Use the following smoke check to validate an actual guest.
    `PAUSED` and no owned workload in the guest. Press Ctrl-C in the agent
    terminal. Restart the controller and verify eventual lease recovery.
    Resume explicitly before testing further jobs.
+
+## Phase 16 execution profiles
+
+Upgrade to migration `0009` before deploying profile-aware agents. Run
+`make test-profiles` on the loopback lab and `make test-dashboard` with
+Chrome and Playwright. The [optional Linux tests](../local_test/README.md#execution-profiles)
+and [paired benchmark](../local_test/README.md#sandbox-benchmark) require a
+separately configured rootless engine. See the [runbook](architecture/operations.md#optional-gvisor)
+for installation, compatibility and diagnostic limits.

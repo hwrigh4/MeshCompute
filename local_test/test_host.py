@@ -51,6 +51,8 @@ class HostTests(TestCase):
     def test_local_controls_and_doctor_never_send_a_bearer(self):
         for action in (*CONTROLS, 'doctor'):
             argv = [action]
+            if action == 'profiles':
+                argv.extend(['--allow', 'sandboxed'])
             if action == 'resources':
                 argv.extend(['--cpu', '0.5', '--memory', '256'])
             for platform in ('darwin', 'win32'):

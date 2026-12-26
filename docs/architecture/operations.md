@@ -1,6 +1,6 @@
 # MeshCompute Operations Runbook
 
-The companion PDF records the Phase 8 snapshot. This guide includes Phase 15 remote controls.
+The companion PDF records the Phase 8 snapshot. This guide covers remote controls and Phase 16 execution profiles.
 
 ## 1. Operating scope
 
@@ -60,7 +60,7 @@ alembic check
 ```
 
 Check that health returns `{"status":"ok"}` and verify the migration head
-`0008` separately. Health checks database connectivity only. Use
+`0009` separately. Health checks database connectivity only. Use
 `http://127.0.0.1:8000/docs` for API inspection.
 
 ### Build example images explicitly
@@ -338,3 +338,109 @@ Before a cloud pilot, decide how to restrict controller access and authenticate 
 Source baseline: [MeshCompute at f77645a](https://github.com/hwrigh4/MeshCompute/tree/f77645a5bc2ea6b5e456bd1b8bd99957db30d4a4). Command definitions: `Makefile` and `worker/main.py`. Detailed lab instructions: `local_test/README.md` and `docs/development.md`. Runtime/configuration: `worker/config.py`, `worker/agent/`, `worker/preemption/control.py`, `worker/executors/`. Controller behavior: `controller/api/` and `controller/services/`.
 
 Maintain this runbook alongside changes to commands, credentials, configuration, migrations, recovery behavior and test prerequisites. Consult the Architecture Guide for state and ownership invariants before changing operational procedures.
+
+## Optional gVisor
+
+### Upgrade and compatibility
+
+Stop older controllers before enabling sandbox submissions. Run
+`.venv/bin/python -m alembic upgrade head` and `.venv/bin/python -m alembic check`.
+Start the new controller first, then upgrade agents. Old agents stay
+standard-only. An old scheduler would ignore profile requirements, so keep
+the new controller and schema in place while sandbox jobs exist. Migration
+`0009` refuses downgrade with sandbox history.
+
+| Linux execution environment | Standard | Sandboxed |
+| --- | --- | --- |
+| Rootless Podman with crun or runc | Existing path | Experimental, requires the checks below |
+| Docker Engine | Existing path | Disabled pending real validation |
+| Rootful Podman or unknown Podman privilege mode | Ineligible | Ineligible |
+
+The local validation guest ran standard crun and rejected a missing runsc.
+No successful runsc execution has been verified for that guest. On macOS
+and Windows use the selected Linux guest's own binaries, image store,
+delegated cgroups and user socket. A host-side installation alone has no effect.
+
+### Prepare the Linux environment
+
+1. Use the provider account in the execution environment. Confirm
+   `podman info --debug`, a rootless [Podman socket](https://docs.podman.io/en/latest/markdown/podman-system-service.1.html),
+   working subordinate UID/GID mappings and delegated cgroup v2 CPU, memory,
+   swap and PID controllers. Never share the socket with jobs.
+2. If desired, manually follow the [official gVisor installation guide](https://gvisor.dev/docs/user_guide/install/)
+   for the guest architecture. Verify the release and keep its matching
+   `gvisor-bin` sidecars with the binary. Check `runsc --version`.
+   Skip Docker registration. Use Podman's caller-configured user namespace
+   as described by the [rootless guide](https://gvisor.dev/docs/user_guide/rootless/).
+3. Check the engine's [named runtime configuration](https://github.com/containers/podman/blob/main/vendor/go.podman.io/common/pkg/config/containers.conf).
+   If needed, add the actual trusted installation path to the provider's
+   `~/.config/containers/containers.conf` under the existing table, or add
+   the table once. Keep the regular default. Let the user API service
+   reload its configuration when idle. MeshCompute performs no installation
+   or configuration changes.
+
+```toml
+[engine.runtimes]
+runsc = ["/usr/local/bin/runsc"]
+```
+
+4. Build the trusted diagnostic image locally from this checkout. Run the
+   following on Linux with the existing worker ID, state directory and
+   engine settings. Stop the execution loop first to avoid overlapping
+   provider work. The explicit diagnostic consumes up to 0.5 CPU and
+   256 MiB for a short local test independent of job permissions.
+
+```bash
+make examples-build-podman
+make check-sandbox
+mesh-worker refresh-profiles
+mesh-worker profiles --allow standard sandboxed
+mesh-worker status
+mesh-worker run
+```
+
+For a managed worker, use `mesh-service stop`, `mesh-service refresh-profiles`,
+`mesh-service profiles --allow standard sandboxed` and `mesh-service start`.
+Build images in the selected guest before the refresh. The lab check uses
+temporary state. The worker refresh persists evidence for this identity.
+Both use the local success image, disable pulls, verify native runtime and
+policy, check the host cgroup and exercise bounded output and removal.
+The normal heartbeat performs read-only checks. Refresh again after a
+guest reboot, runtime or engine update, configuration change or setup failure.
+
+### Troubleshoot isolation
+
+- **Missing runsc** means the configured engine has no usable executable
+  entry. Some versions list a path even when the binary is absent.
+- **Diagnostic failed** means native creation, runtime identity, restrictions,
+  execution, host inspection, output or cleanup could not be confirmed.
+  Check `journalctl --user -u podman.service`, local image availability and
+  cgroup delegation. Host inspection requires a container-ID-specific group
+  charging both `runsc-sandbox` and `runsc-gofer`. A different process layout
+  or an unreadable host hierarchy fails closed. Check for labeled leftovers.
+- Some rootless hosts cannot install gVisor's device filter. Leave sandboxing
+  unavailable there. Never disable cgroups, device filtering, seccomp or
+  networking restrictions, grant privileges or change the global default to
+  make a test pass.
+- **Healthy but idle** can mean no effective profiles or insufficient
+  resources. Compare supported, permitted and enabled profiles on the
+  dashboard. Re-enable standard only if the provider wants trusted work.
+- Sandboxing primarily protects the provider. The provider can still read
+  data and fabricate output. Use a trusted development network and non-sensitive
+  workloads. A successful probe is local evidence, not security attestation.
+
+### Profile metrics
+
+Controller gauges `meshcompute_profile_jobs` and `meshcompute_profile_attempts`
+count stored rows per requested profile. `meshcompute_sandbox_available_cpu`
+and `meshcompute_sandbox_available_memory_bytes` sum fresh, healthy, unreserved
+capacity with an effective sandbox profile and no outstanding control.
+These resources overlap standard capacity on dual-profile machines. A
+single-attempt worker can still be busy. Worker metrics include
+`meshcompute_profile_execution_seconds` (launch to cleanup),
+`meshcompute_runtime_detection_failures_total` (unavailable transitions)
+and `meshcompute_sandbox_initialization_failures_total` (setup failures).
+Counters are process-local. A separate refresh CLI exits after printing
+diagnostics. Check its exit status directly. Structured logs include the
+requested profile and verified runtime where known. Metrics use only bounded
+profile and runtime values and exclude device IDs, paths and arbitrary errors.
